@@ -6,7 +6,7 @@ Claude Code skills to work on a design in FigCraft, the ArtCraft design app. Scr
 
 ![A treasure map: seven stops from an idea to a design ready to be built, with a helper skill at each stop](docs/process.png)
 
-The drawing can be changed in Excalidraw: [docs/process.excalidraw](docs/process.excalidraw).
+The drawing can be changed in Excalidraw: [docs/process.excalidraw](docs/process.excalidraw). How it was made: [docs/process-map.md](docs/process-map.md).
 
 ## Skills
 
