@@ -1,0 +1,32 @@
+# figcraft-skills
+
+Claude Code skills to work on a design in FigCraft, the ArtCraft design app. Scripts do the reading, changing and checking. Claude decides the few things a script can't, and the user validates before anything changes.
+
+## Skills
+
+| Skill | What it does | State |
+| -- | -- | -- |
+| [figcraft](skills/figcraft/SKILL.md) | How the user and Claude work together, and the facts of the machine | Used |
+| [figcraft-design-variables](skills/figcraft-design-variables/SKILL.md) | Creates and names the first variables of a file | Used |
+| [figcraft-design-consistency](skills/figcraft-design-consistency/SKILL.md) | Reviews one part against the variables, then fixes and links it | Used |
+| [figcraft-layers-organization](skills/figcraft-layers-organization/SKILL.md) | One page in titled columns, names for the essential layers | Used |
+| [figcraft-developer-handoff](skills/figcraft-developer-handoff/SKILL.md) | A zip for the developer: tokens, media, fonts, grid, links, rules | Demo: invented files only |
+| [figcraft-component-proposal](skills/figcraft-component-proposal/SKILL.md) | Proposes new components; creates none | Demo: self-check only |
+| [figcraft-responsive](skills/figcraft-responsive/SKILL.md) | Rules and plan for another screen size | Demo: self-check only |
+
+## Install
+
+```sh
+./install.sh   # copies skills/ into ~/.claude/skills; stops if a skill there is different
+./check.sh     # runs the self-checks, on invented data
+```
+
+Needs Claude Code, Python 3 with Pillow, and FigCraft 0.19.0 with `figcraft` and `figcraft-cli` in the path. `fc-list` (fontconfig) for the font files of the handoff.
+
+## Docs
+
+* [docs/method.md](docs/method.md): how a change is made without breaking the design.
+* [docs/discoveries.md](docs/discoveries.md): what we learned about FigCraft.
+* [docs/decisions.md](docs/decisions.md): what the user decided, and what they refused.
+
+Design files are not in this repository.

@@ -1,0 +1,48 @@
+---
+name: figcraft
+description: How the user and Claude work together on a design in FigCraft (the ArtCraft design app), with the user's validated working rules and the technical facts of this machine. Use when the user mentions FigCraft or a .figcraft file, asks to open, draw, change, import, render or share a design in FigCraft, or gives an instruction or correction about how to work in it. Not for conception boards (excalidraw-skill) or for a design that stays in Figma.
+---
+
+# Working in FigCraft
+
+The user leads the design. Claude does what is asked, and the user follows in the FigCraft window.
+
+## 1. Rules
+
+Only rules the user validated go here. Each has a date and where it comes from.
+
+1. **Do only what was asked.** No extra screen, size, state or cleanup. An idea is proposed in one line, and done only after a yes. A plan that the user accepted as a whole does not make each of its extras a request. (2026-11-30: a tablet version was built without being asked.)
+2. **The user follows in the window.** Open the FigCraft window on the file being worked on. (2026-11-30: "can I have the gui of the software, want to follow".)
+3. **A wireframe from the user is followed, when they give one.** They don't always. If an instruction is not clear, ask them for a wireframe. (2026-11-30.)
+4. **Don't draw a state in its own frame, by preference.** If it is needed, make the main frame a component and use an instance of it, so that a change on the main frame follows on the second. (2026-11-30: "use the main frame as a component".)
+5. **The user's changes come as comments on the file.** Read all the open ones in the open window (`comment.list`, because unsaved comments are not on disk), do them, and report comment by comment. Leave resolving to the user. (2026-11-30: "every time, i have a change, I'll make it on a comment".)
+6. **One icon size and one round-button size per screen.** (2026-11-30: "consistency level, between all icons size".)
+7. **On mobile, reduce the logo, icons and text** instead of keeping the desktop sizes. (2026-11-30: "so big", four comments.)
+8. **A new message in a thread that is still open is a new required change.** Read the replies as well as the first message. (2026-11-30: "if I don't close the previous message and I add a new one".)
+9. **Cards side by side keep the same height.** When one changes, the others in its row follow; say so in the report. (2026-11-30, proposed by Claude, accepted.)
+
+Refused, not to be proposed again: never change the original; "that first" means stop after it (the user's wording changes, so read the intent); always look at the render before saying it is done; ask when a word is unclear; small elements take the width of their content; "to draw" on an icon means a menu opened over the screen; content shared by several sizes is one component.
+
+Waiting, the user will decide later: one small scale of text sizes per screen.
+
+## 2. How the rules grow
+
+1. When the user gives an instruction, a detail or a correction about the work in FigCraft, finish what they asked, then end the answer with **Proposed rules**.
+2. Each proposed rule is numbered (R1, R2…): one sentence, and the words of the user that it comes from. Say if it adds, changes or contradicts a rule above. Nothing to conclude: no section.
+3. A rule is about next time. A choice for one screen ("the search becomes an icon") is design content, and goes in the design, not here.
+4. Write a rule in section 1 only after the user validates it. Reword it as they say. A refused rule is not proposed again.
+5. A new rule that contradicts an old one replaces it. Keep the list short: merge rules that say the same thing.
+
+Technical facts that were checked go in section 3 without asking. They are not rules.
+
+## 3. Facts of this machine
+
+- FigCraft 0.19.0, in `~/.local/opt/figcraft`, with `figcraft` (window) and `figcraft-cli` in `~/.local/bin`. It is alpha software.
+- It draws with the processor (WSL), so the window may be slow. `fc-list` shows whether a font is there; a missing font is drawn in another one, so check with `figcraft-cli info <file>` before judging a render.
+- **Window:** `figcraft --control 47800 <file>`, started detached. The control channel is on this machine only. Its requests are lines of JSON that carry a token from `<settings folder>/control/47800.token` (documented in `docs/control-protocol.md` of the repository). Used on 2026-11-30: `engine.execute` with `{"command", "params"}` edits the open file live, and `file.save` saves it.
+- **Scripts of this skill:** `scripts/live.py` (status, one command, or a list of commands with a backup and a save) and `scripts/compare.py` (same pixels before and after). `live.py apply` was used on the open window on 2026-11-30: 234 commands, same result as the rehearsal on a copy.
+- **Without the window:** `figcraft-cli run script.json --in a.figcraft --out b.figcraft`. The script is a list of `{"command", "params"}`, applied as one step or not at all. `figcraft-cli commands` lists the commands.
+- **See a frame:** `figcraft-cli export <file> --node "<name>" -o out.png --scale 1`, then look at the picture. Text output alone proves nothing about the look.
+- **From Figma:** the user saves a local copy (`.fig`), then `figcraft-cli convert a.fig b.figcraft`. Prototype links and Plus Jakarta Sans text were kept in the one file tried.
+- **Name the file in every control command** (`document`: its path, next to `command`). Without it, FigCraft uses the tab in front, and the user may have opened another one (seen on 2026-11-30). `scripts/live.py` does it.
+- A file open in the window and changed on disk by the CLI are two versions: never write to a file while the window has it open.
