@@ -2,6 +2,12 @@
 
 Claude Code skills to work on a design in FigCraft, the ArtCraft design app. Scripts do the reading, changing and checking. Claude decides the few things a script can't, and the user validates before anything changes.
 
+## Process
+
+![The 7 steps from a design to its delivery, with the skill that helps at each step](docs/process.png)
+
+The drawing can be changed in Excalidraw: [docs/process.excalidraw](docs/process.excalidraw).
+
 ## Skills
 
 | Skill | What it does | State |
