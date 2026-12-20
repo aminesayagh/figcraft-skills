@@ -20,6 +20,7 @@ Only rules the user validated go here. Each has a date and where it comes from.
 7. **On mobile, reduce the logo, icons and text** instead of keeping the desktop sizes. (2026-11-30: "so big", four comments.)
 8. **A new message in a thread that is still open is a new required change.** Read the replies as well as the first message. (2026-11-30: "if I don't close the previous message and I add a new one".)
 9. **Cards side by side keep the same height.** When one changes, the others in its row follow; say so in the report. (2026-11-30, proposed by Claude, accepted.)
+10. **New design content goes on the first page.** Don't add a page unless the user asks for one. (2026-12-03: "make it on the first page", "I dropped the page you added".)
 
 Refused, not to be proposed again: never change the original; "that first" means stop after it (the user's wording changes, so read the intent); always look at the render before saying it is done; ask when a word is unclear; small elements take the width of their content; "to draw" on an icon means a menu opened over the screen; content shared by several sizes is one component.
 
@@ -38,6 +39,8 @@ Technical facts that were checked go in section 3 without asking. They are not r
 ## 3. Facts of this machine
 
 - FigCraft 0.19.0, in `~/.local/opt/figcraft`, with `figcraft` (window) and `figcraft-cli` in `~/.local/bin`. It is alpha software.
+- Checked on 2026-12-20: the machine is now native Ubuntu 26.04 (Wayland), not WSL. FigCraft is 0.20.0, it has a desktop entry, and `zenity` is installed. The WSL facts below may no longer apply.
+- Windows shows a penguin as the FigCraft icon (microsoft/wslg#1401). The user chose to keep it on 2026-12-01: X11 mode shows the right icon, but adds a window frame. Don't start it in X11.
 - It draws with the processor (WSL), so the window may be slow. `fc-list` shows whether a font is there; a missing font is drawn in another one, so check with `figcraft-cli info <file>` before judging a render.
 - **Window:** `figcraft --control 47800 <file>`, started detached. The control channel is on this machine only. Its requests are lines of JSON that carry a token from `<settings folder>/control/47800.token` (documented in `docs/control-protocol.md` of the repository). Used on 2026-11-30: `engine.execute` with `{"command", "params"}` edits the open file live, and `file.save` saves it.
 - **Scripts of this skill:** `scripts/live.py` (status, one command, or a list of commands with a backup and a save) and `scripts/compare.py` (same pixels before and after). `live.py apply` was used on the open window on 2026-11-30: 234 commands, same result as the rehearsal on a copy.
@@ -46,3 +49,5 @@ Technical facts that were checked go in section 3 without asking. They are not r
 - **From Figma:** the user saves a local copy (`.fig`), then `figcraft-cli convert a.fig b.figcraft`. Prototype links and Plus Jakarta Sans text were kept in the one file tried.
 - **Name the file in every control command** (`document`: its path, next to `command`). Without it, FigCraft uses the tab in front, and the user may have opened another one (seen on 2026-11-30). `scripts/live.py` does it.
 - A file open in the window and changed on disk by the CLI are two versions: never write to a file while the window has it open.
+- **File dialogs (Open, Save as, Export, Import) fail in the window on this machine** when `zenity` is not installed: the log says "Failed to save file with zenity" (seen on 2026-12-01). Open files from the command line, or install zenity.
+- **`file.import` of a design (.fig or .figcraft) drops the size of resized component instances**: they come back at the main component's size (seen on 2026-12-03, ten logo instances). After an import, compare each instance's width and height with the source and set them back with `node.set`, then compare the render of the page with `figcraft-cli render <source> -o a.png`. Opening the source alone (`run --in`, `convert`) keeps the sizes.

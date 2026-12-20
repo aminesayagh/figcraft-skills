@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "format.schema.json",
+  "title": "Format",
+  "type": "object",
+  "required": [
+    "format",
+    "canvas",
+    "grid",
+    "safe_zones",
+    "rounds",
+    "rules",
+    "templates",
+    "declined"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "type": "string"
+    },
+    "canvas": {
+      "type": "object",
+      "required": [
+        "width",
+        "height",
+        "ratio",
+        "unit"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "ratio": {
+          "type": "string",
+          "pattern": "^[0-9.]+:[0-9.]+$"
+        },
+        "unit": {
+          "enum": [
+            "px",
+            "mm",
+            "pt"
+          ]
+        }
+      }
+    },
+    "grid": {
+      "type": "object",
+      "required": [
+        "columns"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "gutter": {
+          "type": "number"
+        },
+        "margin_x": {
+          "type": "number"
+        },
+        "margin_y": {
+          "type": "number"
+        }
+      }
+    },
+    "safe_zones": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "rounds": {
+      "type": "array",
+      "items": {
+        "$ref": "style.schema.json#/$defs/round"
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "rule",
+          "images",
+          "round"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^F[0-9]+$"
+          },
+          "rule": {
+            "type": "string",
+            "minLength": 1
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "round": {
+            "type": "integer"
+          },
+          "changed": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "templates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "variant_of",
+          "surface",
+          "round",
+          "parts"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^T[0-9]+$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "variant_of": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface": {
+            "type": "string"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "parts": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "part"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "part": {
+                  "type": "string"
+                },
+                "columns": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(-[0-9]+)?$"
+                },
+                "note": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "source": {
+            "type": "string",
+            "description": "Reference image of an external template it was made from"
+          },
+          "figcraft": {
+            "type": "string",
+            "description": "Name or id of the built component"
+          }
+        }
+      }
+    },
+    "declined": {
+      "$ref": "style.schema.json#/$defs/declined"
+    },
+    "base": {
+      "description": "Where templates of this format are built in FigCraft",
+      "type": "object",
+      "required": [
+        "file",
+        "component"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "component": {
+          "type": "string",
+          "description": "Name or id of the component every template starts from (background, texture, grid lines, corners)"
+        },
+        "row": {
+          "type": "number",
+          "description": "y of the row where new templates go"
+        }
+      }
+    }
+  }
+}

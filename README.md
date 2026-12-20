@@ -19,11 +19,14 @@ The drawing can be changed in Excalidraw: [docs/process.excalidraw](docs/process
 | [figcraft-developer-handoff](skills/figcraft-developer-handoff/SKILL.md) | A zip for the developer: tokens, media, fonts, grid, links, rules | Demo: invented files only |
 | [figcraft-component-proposal](skills/figcraft-component-proposal/SKILL.md) | Proposes new components; creates none | Demo: self-check only |
 | [figcraft-responsive](skills/figcraft-responsive/SKILL.md) | Rules and plan for another screen size | Demo: self-check only |
+| [deck-export](skills/deck-export/SKILL.md) | Exports one deck of slides as a PDF or a PowerPoint | Used |
+| [style-patterns](skills/style-patterns/SKILL.md) | Concludes the style patterns of a set of images | Used |
+| [template-from-pattern](skills/template-from-pattern/SKILL.md) | Redoes someone else's slide or layout as our own template | Used |
 
 ## Install
 
 ```sh
-./install.sh   # copies skills/ into ~/.claude/skills; stops if a skill there is different
+./install.sh   # links each skill of skills/ into ~/.claude/skills; reports a name already taken there
 ./check.sh     # runs the self-checks, on invented data
 ```
 
