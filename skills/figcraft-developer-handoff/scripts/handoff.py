@@ -4,7 +4,7 @@
   handoff.py FILE OUT.zip [--rules rules.md] [--prefix app] "Screen name or id" ...
   handoff.py --check
 """
-import collections, contextlib, io, json, math, os, re, subprocess, sys, tempfile, zipfile
+import collections, contextlib, io, json, os, re, subprocess, sys, tempfile, zipfile
 from PIL import Image, ImageOps
 import tokens_css
 
@@ -24,23 +24,8 @@ def hexa(c):
     return "#" + "".join("%02X" % round(c[k] * 255) for k in "rgb") + ("" if a > .995 else "%02X" % round(a * 255))
 
 
-def oklch(c):
-    """The same sRGB color, in CSS oklch()."""
-    r, g, b = (x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in (c["r"], c["g"], c["b"]))
-    l, m, s = (math.cbrt(x) for x in (.4122214708 * r + .5363325363 * g + .0514459929 * b,
-                                      .2119034982 * r + .6806995451 * g + .1073969566 * b,
-                                      .0883024619 * r + .2817188376 * g + .6299787005 * b))
-    L = .2104542553 * l + .7936177850 * m - .0040720468 * s
-    A = 1.9779984951 * l - 2.4285922050 * m + .4505937099 * s
-    B = .0259040371 * l + .7827717662 * m - .8086757660 * s
-    C = math.hypot(A, B)
-    h = math.degrees(math.atan2(B, A)) % 360 if C > .0005 else 0  # a gray has no hue
-    a = c.get("a", 1)
-    return f"oklch({L * 100:.2f}% {C if C > .0005 else 0:.4f} {h:.2f}" + ("" if a > .995 else f" / {a:.2f}") + ")"
-
-
 def color(c):
-    return {"hex": hexa(c), "oklch": oklch(c)}
+    return {"hex": hexa(c), "oklch": tokens_css.oklch(c)}  # both (user, 2026-11-30)
 
 
 def webp(data):
@@ -264,7 +249,7 @@ def main(path, out, parts, rules, prefix=tokens_css.PREFIX):
           "| `media/` | Images (WebP) and icons (SVG); `images.json` says where each image is used |\n| `screens/` | Pictures of the screens, WebP at 2x |\n"
           "| `grid.json` | Layout grids of the frames. `visible: false`: hidden in the design |\n| `fonts.json` | Font families, weights, sizes, and the file of each style |\n| `fonts/` | The font files. Check the license of each font before publishing it |\n"
           "| `links.json` | Prototype links |\n| `rules.md` | Rules of the design |\n\n"
-          f"`tokens.css`: the variables, with the prefix `--{prefix}-`; Light and Dark are in `light-dark()`, the other first modes in `:root`. OKLCH is in `tokens.json`. The design gives modes, not breakpoints.\n\n## To know\n\n"
+          f"`tokens.css`: the variables, with the prefix `--{prefix}-`; colors in `oklch()`, font sizes in rem (16px = 1rem), other sizes in px; Light and Dark are in `light-dark()`, the other first modes in `:root`. The design gives modes, not breakpoints.\n\n## To know\n\n"
         + ("\n".join(f"* {w}" for w in warn) or "* Nothing is missing.") + "\n")
     with zipfile.ZipFile(out, "x", zipfile.ZIP_DEFLATED) as z:
         for name, data in files.items():
@@ -280,13 +265,12 @@ def check():
            "variables": [{"name": "text/body", "collection": "c", "resolvedType": "number", "values": {"m": {"type": "number", "value": 14}, "d": {"type": "number", "value": 16}}},
                          {"name": "color/a", "collection": "c", "resolvedType": "color", "values": {"m": col, "d": {"type": "alias"}}}]}}
     t, s = tokens(doc)
-    assert t[0]["values"] == {"Mobile": 14, "Desktop": 16} and t[1]["values"] == {"Mobile": {"hex": "#FF0000", "oklch": "oklch(62.80% 0.2577 29.23)"}} and len(s) == 1
+    assert t[0]["values"] == {"Mobile": 14, "Desktop": 16} and t[1]["values"] == {"Mobile": {"hex": "#FF0000", "oklch": "oklch(0.6280 0.25768 29.23)"}} and len(s) == 1
     nodes = {"1": {"id": 1, "type": "frame", "name": "S", "width": 9, "children": [2, 3], "interactions": [{"trigger": {"type": "onClick"}, "actions": [{"type": "navigate", "dest": 7}]}]},
              "2": {"id": 2, "type": "rectangle", "name": "P", "fills": [{"type": "image", "image": "abc"}]},
              "3": {"id": 3, "type": "text", "name": "T", "visible": False}}
     g = gather(nodes, [nodes["1"]])
     assert g["images"] == {"abc": {"S: P"}} and g["links"][0]["to"] == "MISSING (7)" and not g["fonts"]
-    assert oklch({"r": 1, "g": 1, "b": 1}) == "oklch(100.00% 0.0000 0.00)" and oklch({"r": 0, "g": 0, "b": 0, "a": .5}) == "oklch(0.00% 0.0000 0.00 / 0.50)"
     buf = io.BytesIO()
     Image.new("RGBA", (4, 4), (255, 0, 0, 128)).save(buf, "PNG")
     data, ext = webp(buf.getvalue())
@@ -310,7 +294,9 @@ def check():
             main(fig, out, [], None, "x")
             tokens_css.main(fig, one, "x", False, None)
         with zipfile.ZipFile(out) as z:
-            assert z.read("tokens/tokens.css").decode() == open(one, encoding="utf-8").read()
+            css = z.read("tokens/tokens.css").decode()
+            assert css == open(one, encoding="utf-8").read() and "--x-text-body: 0.875rem;" in css and "oklch(0.6280 0.25768 29.23)" in css, css
+            assert '"hex": "#FF0000"' in z.read("tokens/tokens.json").decode()
     print("ok")
 
 
