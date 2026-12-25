@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Pack parts of a saved .figcraft file for a developer, in one zip. Never writes FILE, sends nothing.
 
-  handoff.py FILE OUT.zip [--rules rules.md] "Screen name or id" ...
+  handoff.py FILE OUT.zip [--rules rules.md] [--prefix app] "Screen name or id" ...
   handoff.py --check
 """
-import collections, io, json, math, os, re, subprocess, sys, tempfile, zipfile
+import collections, contextlib, io, json, math, os, re, subprocess, sys, tempfile, zipfile
 from PIL import Image, ImageOps
+import tokens_css
 
 BOXES = ("frame", "component", "instance", "componentSet")
 QUALITY = 90  # WebP
@@ -125,22 +126,6 @@ def tokens(doc):
     return out, skipped
 
 
-def css(toks, collections_):
-    """First mode in :root; the other modes in [data-<collection>="<mode>"]. The breakpoints are the developer's."""
-    blocks = collections.OrderedDict()
-    for t in toks:
-        for i, m in enumerate(collections_[t["collection"]]):
-            if m in t["values"]:
-                sel = ":root" if i == 0 else f'[data-{slug(t["collection"])}="{slug(m)}"]'
-                val = t["values"][m]
-                if isinstance(val, dict):
-                    blocks.setdefault(sel, []).extend([f"  --{slug(t['name'])}: {val['hex']};", f"  --{slug(t['name'])}-oklch: {val['oklch']};"])
-                    continue
-                val = f"{val:g}px" if t["type"] == "number" else json.dumps(val) if t["type"] == "string" else str(val).lower() if isinstance(val, bool) else val
-                blocks.setdefault(sel, []).append(f"  --{slug(t['name'])}: {val};")
-    return "".join(f"{s} {{\n" + "\n".join(ls) + "\n}\n\n" for s, ls in blocks.items())
-
-
 def walk(nodes, i):
     n = nodes[str(i)]
     if n.get("visible") is False:
@@ -201,7 +186,7 @@ def export(path, i, out, *more):
     return os.path.exists(out), r.stderr.strip()
 
 
-def main(path, out, parts, rules):
+def main(path, out, parts, rules, prefix=tokens_css.PREFIX):
     if os.path.exists(out):
         sys.exit(f"{out} exists: give another name")
     src = zipfile.ZipFile(path)
@@ -210,7 +195,10 @@ def main(path, out, parts, rules):
     roots = [find(nodes, p) for p in parts]
     g = gather(nodes, roots)
     toks, skipped = tokens(doc)
-    warn += [f"Token not written: {s}" for s in skipped]
+    warn += [f"Not in tokens.json: {s}" for s in skipped]
+    warn += [f"Not in tokens.css: {s}" for s in tokens_css.design(doc, prefix)[1]]
+    styles = sum(t["collection"] == "Styles" for t in toks)
+    warn += [f"Color styles in tokens.json only, not in tokens.css: {styles}"] if styles else []
     warn += [f"Link to a missing frame: {l['screen']}, {l['from']}" for l in g["links"] if str(l["to"]).startswith("MISSING")]
     cols = {c["name"]: [m["name"] for m in c["modes"]] for c in doc["variables"]["collections"]}
     cols.update({"Styles": ["Default"]} if any(t["collection"] == "Styles" for t in toks) else {})
@@ -218,7 +206,7 @@ def main(path, out, parts, rules):
     warn += [f"Font weight to read by hand: {f['family']} {s['style']}" for f in fam for s in f["styles"] if s["weight"] is None]
     js = lambda x: json.dumps(x, indent=2, ensure_ascii=False)
     media, files = {}, {
-        "tokens/tokens.json": js({"modes": cols, "tokens": toks}), "tokens/tokens.css": css(toks, cols),
+        "tokens/tokens.json": js({"modes": cols, "tokens": toks}), "tokens/tokens.css": tokens_css.css(doc, prefix, os.path.basename(path)),
         "tokens/fonts.css": ":root {\n" + "".join(f"  {f['css']}: \"{f['family']}\";\n" for f in fam) + "}\n",
         "tokens/components.json": js(list(g["components"].values())), "grid.json": js(g["grids"]), "links.json": js(g["links"]),}
     for f in fam:
@@ -272,11 +260,11 @@ def main(path, out, parts, rules):
     size = lambda k: sum(f.startswith(k) for f in files)
     files["README.md"] = (f"# {doc['name']}: developer handoff\n\nScreens: "
         + ", ".join(f"{r['name']} ({r['width']:g} x {r['height']:g})" for r in roots)
-        + "\n\n| Folder or file | What it holds |\n| -- | -- |\n| `tokens/` | Variables per mode (JSON, CSS); colors in hex and OKLCH; font families (`fonts.css`); components and variants |\n"
+        + "\n\n| Folder or file | What it holds |\n| -- | -- |\n| `tokens/` | Variables: every mode in JSON (colors in hex and OKLCH), and the CSS file; font families (`fonts.css`); components and variants |\n"
           "| `media/` | Images (WebP) and icons (SVG); `images.json` says where each image is used |\n| `screens/` | Pictures of the screens, WebP at 2x |\n"
           "| `grid.json` | Layout grids of the frames. `visible: false`: hidden in the design |\n| `fonts.json` | Font families, weights, sizes, and the file of each style |\n| `fonts/` | The font files. Check the license of each font before publishing it |\n"
           "| `links.json` | Prototype links |\n| `rules.md` | Rules of the design |\n\n"
-          "`tokens.css`: the first mode is in `:root`. A color has two names: `--color-x` (hex) and `--color-x-oklch`. The design gives modes, not breakpoints.\n\n## To know\n\n"
+          f"`tokens.css`: the variables, with the prefix `--{prefix}-`; Light and Dark are in `light-dark()`, the other first modes in `:root`. OKLCH is in `tokens.json`. The design gives modes, not breakpoints.\n\n## To know\n\n"
         + ("\n".join(f"* {w}" for w in warn) or "* Nothing is missing.") + "\n")
     with zipfile.ZipFile(out, "x", zipfile.ZIP_DEFLATED) as z:
         for name, data in files.items():
@@ -293,8 +281,6 @@ def check():
                          {"name": "color/a", "collection": "c", "resolvedType": "color", "values": {"m": col, "d": {"type": "alias"}}}]}}
     t, s = tokens(doc)
     assert t[0]["values"] == {"Mobile": 14, "Desktop": 16} and t[1]["values"] == {"Mobile": {"hex": "#FF0000", "oklch": "oklch(62.80% 0.2577 29.23)"}} and len(s) == 1
-    c = css(t, {"Sizes": ["Mobile", "Desktop"]})
-    assert "--text-body: 14px;" in c.split("}")[0] and '[data-sizes="desktop"]' in c and "--text-body: 16px;" in c
     nodes = {"1": {"id": 1, "type": "frame", "name": "S", "width": 9, "children": [2, 3], "interactions": [{"trigger": {"type": "onClick"}, "actions": [{"type": "navigate", "dest": 7}]}]},
              "2": {"id": 2, "type": "rectangle", "name": "P", "fills": [{"type": "image", "image": "abc"}]},
              "3": {"id": 3, "type": "text", "name": "T", "visible": False}}
@@ -312,6 +298,19 @@ def check():
     assert pick(rows, "Bold") == "/a/X-Bold.ttf" and pick(rows, "Semi Bold") == "/a/X[wght].ttf"
     assert pick(rows, "Medium Italic") == "/a/X-Italic[wght].ttf" and pick(rows[:1], "Regular") is None
     assert extension(b"\x89PNG\r\n") == "png"
+    # the zip's CSS is the one tokens_css.py writes for the same file (no screen: no figcraft-cli needed)
+    doc.update(name="Invented", nodes={})
+    for i, v in enumerate(doc["variables"]["variables"]):
+        v["id"] = f"v{i}"
+    with tempfile.TemporaryDirectory() as d:
+        fig, out, one = (os.path.join(d, f) for f in ("t.figcraft", "t.zip", "t.css"))
+        with zipfile.ZipFile(fig, "w") as z:
+            z.writestr("document.json", json.dumps(doc))
+        with contextlib.redirect_stdout(io.StringIO()):
+            main(fig, out, [], None, "x")
+            tokens_css.main(fig, one, "x", False, None)
+        with zipfile.ZipFile(out) as z:
+            assert z.read("tokens/tokens.css").decode() == open(one, encoding="utf-8").read()
     print("ok")
 
 
@@ -325,6 +324,11 @@ if __name__ == "__main__":
         k = a.index("--rules")
         rules = a[k + 1]
         del a[k:k + 2]
+    prefix = tokens_css.PREFIX
+    if "--prefix" in a[:-1]:
+        k = a.index("--prefix")
+        prefix = a[k + 1]
+        del a[k:k + 2]
     if len(a) < 3 or not a[1].endswith(".zip"):
         sys.exit(__doc__)
-    main(a[0], a[1], a[2:], rules)
+    main(a[0], a[1], a[2:], rules, prefix)
