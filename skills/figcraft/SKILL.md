@@ -48,6 +48,16 @@ Technical facts that were checked go in section 3 without asking. They are not r
   - `change.py try CHANGE.py FILE` runs it on a copy, without the window (`figcraft-cli mcp --headless`); FILE is not touched. It writes `CHANGE.try/changes-N.png`: only the areas that changed, before on the left and after on the right, at scale 1, cut into readable pieces. Look at it, and show it to the user.
   - `change.py apply CHANGE.py FILE` runs the same change in the open window. It refuses to start when the window has unsaved changes (it lists them; comments don't count) or when FILE or CHANGE.py changed since the try. It backs up to `~/.local/share/figcraft-backups`, runs, saves, checks that the page is the same picture as the try, and prints the links to the changed frames (rule 11). When a command fails, it stops without saving and says how to go back (undo, or close without saving).
   - It replaces the manual try, backup, apply and compare. `python3 scripts/change.py --check` tests it on a small file, without the window.
+- **Draw in a change: `scripts/kit.py`.** It reads the file's variables, components, sets and variants by name. Spaces, colors, corners and text sizes given by a variable's name stay linked to it. A name that doesn't exist stops the change with the close names. "Add a variation of this card, without its button":
+  ```python
+  from kit import Kit
+  def go(call):
+      k = Kit(call)
+      card = k.vary("Card", "state=default", button="no", existing={"button": "yes"})  # a new property: the others take "yes"
+      call("edit.delete", {"ids": [k.find(card, "Button")]})
+      k.tidy("Card")  # the variants in rows, no overlap, the set fitted around them
+  ```
+  To draw: `k.draw(frame("Row", icon("Star", color="ink"), text("Hi", size="font/m", fill="ink"), gap="gap/s"), parent=id)`; `inst`, `rect`, `k.make_component` and `k.make_set` too. `python3 scripts/kit.py --check` tests it on two invented files.
 - **Other scripts of this skill:** `scripts/live.py` (status, one command, `link`, `show`, and `apply` of a plain list of commands, still used by other figcraft skills) and `scripts/compare.py` (same pixels of each top-level layer of two files).
 - **Links to a layer:** "Copy link to selection" (Ctrl+L) gives `figcraft://node/<layer number>`. When the user pastes one, that number is the layer's id. Opened by the system, such a link starts a second, empty window (seen on 2026-12-25, 0.20.0). So our links also carry the file (`?file=`), and the Herdr mod `~/.config/herdr-app/mods/figcraft-link` sends the click to `scripts/live.py show`, which goes to the layer in the open window. It needs the window started with `--control 47800` and the file open in it.
 - **Without the window:** `figcraft-cli run script.json --in a.figcraft --out b.figcraft`. The script is a list of `{"command", "params"}`, applied as one step or not at all. `figcraft-cli commands` lists the commands. It can't feed a result back to the next command: `change.py try` uses `figcraft-cli mcp --headless` instead.
