@@ -8,6 +8,7 @@ Each fault has its layer (a link), what is wrong and the measure; the most serio
   overlap   frames of a page, or variants of a component set, on top of each other
   out       a layer goes out of its frame (hidden when the frame clips)
   cut       a text is cut without "…"
+  baseline  texts of different sizes side by side in a horizontal auto layout, not aligned on their baseline
   contrast  text on its background under 4.5 (3 for large text and small icons), in each theme
   long      with long names and texts in the text properties, something goes out or is cut
   space     uneven empty space around the variants of a component set
@@ -168,6 +169,40 @@ def cuts(call, tree):
             if need > n["height"] + TOL:
                 found.append(fault(1, f"cut {n['id']}", n, f"is cut without \"…\": its text needs {need:g} px of height, it has {n['height']:g}",
                                    need - n["height"], group=main and ("cut", main, n["name"], round(need - n["height"]))))
+    return found
+
+
+def boxed(n):
+    """A layer that makes a box of its own: a visible fill or stroke (a badge, a picture, a button)."""
+    return any(p.get("visible", True) for k in ("fills", "strokes") if isinstance(n.get(k), list) for p in n[k])
+
+
+def lone_text(n):
+    """The single text a layer holds, outside boxes of its own, or None (none, several, or in a box)."""
+    def texts(m):
+        if m["type"] == "TEXT":
+            return [m] if m.get("characters", "").strip() else []
+        return [] if boxed(m) else [t for c in kids(m) for t in texts(c)]
+    found = texts(n)
+    return found[0] if len(found) == 1 else None
+
+
+def baselines(tree):
+    """Horizontal auto layouts whose children hold single texts of different sizes, not aligned on the baseline:
+    the smaller text sits a pixel or two off the larger one's line."""
+    found = []
+    for n, main in walk(tree):
+        layout = n.get("layout") or {}
+        if layout.get("mode") != "horizontal" or layout.get("crossAlign") == "baseline":
+            continue
+        texts = [t for t in map(lone_text, kids(n)) if t and isinstance(t.get("fontSize"), (int, float))]
+        sizes = sorted({t["fontSize"] for t in texts}, reverse=True)
+        if len(sizes) > 1:
+            main = main_of(n, main)
+            found.append(fault(1, f"baseline {n['id']}", n, f"has texts of {' and '.join(f'{x:g}' for x in sizes)} px side by side, aligned "
+                               f"{layout.get('crossAlign')}, not on their baseline: put the texts in their own horizontal frame with "
+                               "cross align baseline, and keep the icons centered around it", sizes[0] - sizes[-1],
+                               group=main and ("baseline", main, n["name"])))
     return found
 
 
@@ -401,7 +436,7 @@ def run(file, names=()):
             for t in trees:
                 for n, _ in walk(t):
                     found += spaces(n) if n["type"] == "COMPONENT_SET" else overlaps(kids(n)) if n["type"] == "SECTION" else []
-                found += outs(t)
+                found += outs(t) + baselines(t)
                 base.update({i: v + (t["id"],) for i, v in contrasts(t, bg[page_of[t["id"]]]).items()})
             for t in trees:
                 found += cuts(c, t)
@@ -502,6 +537,17 @@ def sample(path):
     c("component.addProperty", {"id": chip, "name": "label", "type": "text", "layer": ids["Label"]})
     f = frame("Row", 4000, w=200, h=60)
     ids["Chip in row"] = c("instance.create", {"component": chip, "x": 8, "y": 8, "parent": f})["id"]
+    def row(name, x, align, small_in_badge=False, small=12):  # a 14 px text and a smaller one, side by side
+        f = frame(name, x, w=300, h=40, layout="horizontal", crossAlign=align, gap=8)
+        text(name + " title", f, 0, 0, "Invented title", fontSize=14)
+        if small_in_badge:
+            f = ids[name + " badge"] = c("node.create", {"type": "frame", "name": "Badge", "parent": f, "width": 60, "height": 20,
+                                                          "props": {"fill": "#E0E0E0", "layout": "horizontal", "padding": 2}})["id"]
+        text(name + " count", f, 0, 0, "3 items", fontSize=small)
+    row("Crooked row", 4800, "center")
+    row("Baseline row", 5200, "baseline")
+    row("Badge row", 5600, "center", small_in_badge=True)
+    row("Same size row", 6000, "center", small=14)
     f = frame("Accepted", 4400, clip=False)
     ids["Bleed"] = c("node.create", {"type": "rectangle", "name": "Bleed", "parent": f, "x": -20, "y": 20, "width": 60, "height": 30, "props": {"fill": "#E0E0E0"}})["id"]
     assert s.tool("save_file", {"path": path})["ok"]
@@ -522,12 +568,12 @@ def check():
         i = ids.get
         want = [f"overlap {i('Over A')} {i('Over B')}", f"overlap {i('Small')} {i('Large')}", f"space {i('Tags')}",
                 f"out {i('Badge')}", f"cut {i('Cut text')}", f"contrast {i('Dim in dark')} Dark", f"contrast {i('Pale icon')}",
-                f"long {i('Chip')} out Label"]
+                f"long {i('Chip')} out Label", f"baseline {i('Crooked row')}"]
         for key in want:
             assert key in faults, (key, sorted(faults))
         assert any(k.startswith(f"unlinked {i('Unlinked')} ") for k in faults), sorted(faults)
         assert [k for k, f in faults.items() if k.startswith("long out ") and f["name"] == "Label"], sorted(faults)  # in the instance in Row
-        clean = {i("Clean"), i("Hello"), i("Ellipsis")}
+        clean = {i("Clean"), i("Hello"), i("Ellipsis"), i("Baseline row"), i("Badge row"), i("Badge row badge"), i("Same size row")}
         assert not [k for k, f in faults.items() if f["id"] in clean], [k for k, f in faults.items() if f["id"] in clean]
         assert f"accepted, skipped: `out {i('Bleed')}`: it bleeds on purpose" in text and f"Key `out {i('Bleed')}`" not in text, text
         lines = text.splitlines()

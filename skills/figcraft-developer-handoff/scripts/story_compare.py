@@ -14,6 +14,8 @@ The theme is a mode of the design's variables (Light, Dark) and a Storybook glob
 OUT_DIR gets one picture per variation and theme (drawing | story | differences) and index.html, most different first.
 Compared in order: blocks (position and size), then their colors, then pixels; differences thinner than
 3 pixels are how letters are drawn, never a fault. Needs figcraft-cli; Playwright via `uv run --with playwright`.
+Each story is also measured for texts side by side, of two sizes, not on the same baseline (more than 0.5 px off):
+listed per code. The same check runs in Storybook itself with assets/baselines.ts.
 """
 import collections, html, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.request, zipfile
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -21,6 +23,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 POS, SIZE, SIZE_PART = 3, 4, .06  # a block may move 3 px, and grow 4 px or 6 %, before it is a fault
 EDGE, COLOR, PIXEL = 96, 24, 48    # an edge (the filter multiplies a step by up to 8), a different color, a different pixel
 LETTER = 3                         # differences thinner than this (px) are letters drawn differently
+BASELINE = .5                      # two texts side by side whose baselines differ by more than this (px) are a fault
 MIN_PIXELS = 30                    # fewer different pixels than this, left after the letters, is not a fault
 
 
@@ -74,7 +77,7 @@ def drawings(path, ids, themes, modes, d):
 SHOOT = r"""
 import json, re, sys, time
 from playwright.sync_api import sync_playwright
-url, stories, themes, glob, code, d = json.loads(sys.argv[1])
+url, stories, themes, glob, code, d, tol = json.loads(sys.argv[1])
 # The box of every element with the code, and, when the story shows a single code, of every menu or tooltip open on the
 # page: the app often draws those outside the element (a portal), and they belong to its picture.
 BOX = '''([sel, alone]) => {
@@ -83,6 +86,50 @@ BOX = '''([sel, alone]) => {
   const bs = els.filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect()).filter(b => b.width && b.height);
   const x = Math.floor(Math.min(...bs.map(b => b.left))) + scrollX, y = Math.floor(Math.min(...bs.map(b => b.top))) + scrollY;
   return {x, y, width: Math.ceil(Math.max(...bs.map(b => b.right))) + scrollX - x, height: Math.ceil(Math.max(...bs.map(b => b.bottom))) + scrollY - y};
+}'''
+# Texts side by side, of two sizes, whose baselines differ by more than tol px: the same measurement as
+# assets/baselines.ts (crookedTexts), in plain JavaScript, under every element of the selector.
+CROOKED = '''([sel, tol]) => {
+  const canvas = document.createElement('canvas').getContext('2d');
+  const lineOf = (node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const rects = [...range.getClientRects()].filter((r) => r.width > 0), r = rects[0];
+    if (!r || rects.some((x) => Math.abs(x.top - r.top) > 1)) return;
+    const style = getComputedStyle(node.parentElement);
+    if (style.visibility === 'hidden') return;
+    canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const baseline = r.top + Math.round(canvas.measureText('x').fontBoundingBoxAscent);
+    return {text: node.data.trim(), size: style.fontSize, top: r.top, bottom: r.bottom, baseline};
+  };
+  const boxed = (from, row) => {
+    for (let el = from; el && el !== row; el = el.parentElement) {
+      const s = getComputedStyle(el);
+      if (!/^(transparent|rgba\\(0, 0, 0, 0\\))$/.test(s.backgroundColor) || parseFloat(s.borderTopWidth) > 0
+          || /absolute|fixed/.test(s.position)) return true;
+    }
+    return false;
+  };
+  return [...document.querySelectorAll(sel)].flatMap((root) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), lines = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (!node.data.trim() || node.parentElement.closest('script, style, svg, textarea')) continue;
+      const line = lineOf(node);
+      if (line) lines.push({node, line});
+    }
+    return lines.slice(1).flatMap((b, i) => {
+      const a = lines[i];
+      if (a.line.size === b.line.size || a.line.bottom <= b.line.top || b.line.bottom <= a.line.top) return [];
+      const range = document.createRange();
+      range.setStart(a.node, 0);
+      range.setEnd(b.node, 0);
+      const row = range.commonAncestorContainer;
+      if (boxed(a.node.parentElement, row) || boxed(b.node.parentElement, row)) return [];
+      const off = Math.abs(a.line.baseline - b.line.baseline);
+      return off > tol ? [`"${a.line.text}" (${a.line.size}) and "${b.line.text}" (${b.line.size}) are ${off.toFixed(1)} px off, in <${row.localName} class="${row.className}">`] : [];
+    });
+  });
 }'''
 seen, out = set(), []
 with sync_playwright() as p:
@@ -115,7 +162,7 @@ with sync_playwright() as p:
                 seen.add(key)
                 f = f"{d}/{c}-{t}-story.png"
                 page.screenshot(path=f, animations="disabled", scale="css", full_page=True, clip=page.evaluate(BOX, [sel, len(targets) == 1]))
-                out.append({"code": c, "theme": t, "story": sid, "png": f})
+                out.append({"code": c, "theme": t, "story": sid, "png": f, "crooked": page.evaluate(CROOKED, [sel, tol])})
 print(json.dumps(out))
 """
 
@@ -128,7 +175,7 @@ def stories(url, title):
 def shoot(url, sts, themes, glob, code, d):
     script = os.path.join(d, "shoot.py")
     open(script, "w").write(SHOOT)
-    r = subprocess.run(["uv", "run", "--quiet", "--with", "playwright", "python", script, json.dumps([url, sts, themes, glob, code, d])],
+    r = subprocess.run(["uv", "run", "--quiet", "--with", "playwright", "python", script, json.dumps([url, sts, themes, glob, code, d, BASELINE])],
                        capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[-2000:])
@@ -258,13 +305,24 @@ def sheet(code, theme, a, b, masks, boxes, faults):
     return out
 
 
-def page(out_dir, rows, no_drawing, no_story, twice):
+def crooked_texts(shots):
+    """{code: [texts not on the same baseline]}, over every theme, each pair once."""
+    out = collections.defaultdict(dict)
+    for s in shots:
+        out[s["code"]].update(dict.fromkeys(s.get("crooked", [])))
+    return {c: list(v) for c, v in sorted(out.items()) if v}
+
+
+def page(out_dir, rows, no_drawing, no_story, twice, crooked=None):
     rows = sorted(rows, key=lambda r: -r["score"])
     li = lambda xs: "<ul>" + "".join(f"<li>{html.escape(x)}</li>" for x in xs) + "</ul>" if xs else "<p>None.</p>"
     body = [f"<h1>Drawings beside their stories</h1><p>{len(rows)} pairs, {sum(1 for r in rows if r['faults'])} with differences, most different first.</p>",
             "<h2>Variations with no drawing</h2>", li(no_drawing), "<h2>Drawings with no story</h2>", li(no_story)]
     if twice:
         body += ["<h2>Codes found in more than one story (the first is used)</h2>", li(twice)]
+    if crooked:
+        body += [f"<h2>Texts not on the same baseline (more than {BASELINE:g} px off)</h2>",
+                 li([f"{c}: {x}" for c, xs in crooked.items() for x in xs])]
     for r in rows:
         body.append(f"<section><h3>{r['code']} {r['theme']} <small>({html.escape(r['story'])}, score {r['score']})</small></h3>"
                     f"{li(r['faults']) if r['faults'] else '<p>Same.</p>'}<img src=\"{r['png']}\" loading=\"lazy\"></section>")
@@ -308,12 +366,17 @@ def main(path, url, out_dir, themes, under, title, code, glob):
         name = f"{c}-{t}.png"
         sheet(c, t, a, b, masks, boxes, faults).save(os.path.join(out_dir, name))
         rows.append({"code": c, "theme": t, "story": st[(c, t)]["story"], "faults": faults, "score": score + 100 * (a.size != b.size), "png": name})
-    page(out_dir, rows, [f"{c} ({t})" for c, t in no_drawing], [f"{c} ({t})" for c, t in no_story], twice)
+    crooked = crooked_texts(shots)
+    page(out_dir, rows, [f"{c} ({t})" for c, t in no_drawing], [f"{c} ({t})" for c, t in no_story], twice, crooked)
     flagged = sum(1 for r in rows if r["faults"])
     print(f"{len(rows)} pairs, {flagged} with differences; {len(no_drawing)} variations with no drawing, {len(no_story)} drawings with no story")
     for r in sorted(rows, key=lambda r: -r["score"])[:10]:
         if r["faults"]:
             print(f"  {r['code']} {r['theme']}: {r['faults'][0]}" + (f" (+{len(r['faults']) - 1})" if len(r["faults"]) > 1 else ""))
+    if crooked:
+        print(f"texts not on the same baseline (more than {BASELINE:g} px off), in {len(crooked)} codes:")
+        for c, xs in crooked.items():
+            print("\n".join(f"  {c}: {x}" for x in xs))
     print(os.path.join(out_dir, "index.html"))
 
 
@@ -376,6 +439,15 @@ def check():
             size = {(s["code"], s["theme"]): Image.open(s["png"]).size for s in shots if "png" in s}
             assert size[("C01", "light")] == (250, 140), size  # the card (20..220, 20..80) and its menu (150..270, 70..160)
             assert size[("C02", "dark")] == (100, 30), size    # two codes on the page: the menu is no one's
+            # two rows of a large and a small text: centered (C05) and on their baseline (C06); only C05 is crooked
+            rows = os.path.join(d, "rows")
+            os.mkdir(rows)
+            row = "<div data-testid={} style='display:flex;align-items:{};gap:8px;font-family:sans-serif'>" \
+                  "<span style='font-size:28px'>Invented title</span><span style='font-size:12px'>3 items</span></div>"
+            open(os.path.join(rows, "iframe.html"), "w").write(
+                "<!DOCTYPE html><body style='margin:0'><div id=storybook-root>" + row.format("C05", "center") + row.format("C06", "baseline") + "</div>")
+            crooked = crooked_texts(shoot("file://" + rows, [("rows", "Rows")], ["light"], "theme", r"C\d{2,}", rows))
+            assert list(crooked) == ["C05"] and "Invented title" in crooked["C05"][0], crooked
     print("ok")
 
 

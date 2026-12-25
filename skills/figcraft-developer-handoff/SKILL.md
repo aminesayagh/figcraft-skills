@@ -75,6 +75,7 @@ The CSS file of the variables comes from the design (user, 2026-12-25: the desig
 - Serve a built Storybook (`storybook build`, then `python3 -m http.server` on a free port); stop the server by its pid afterwards. The theme is a variable mode of the design and a Storybook global (`--themes light,dark`, `--global theme`).
 - `OUT_DIR/index.html`: the variations with no drawing, the drawings with no story, then one picture per variation and theme (drawing | story | differences), the most different first. In the differences, yellow is tolerated (letters), red is a fault, and a red box is a block that moved, changed size, changed color, or is on one side only.
 - Look at the first pictures before reporting: a fault can be a fake picture or a fake text of the story, not the code.
+- Texts side by side, of two sizes, that are more than 0.5 px off the same baseline are listed per code (in the output and `index.html`). To fail the stories themselves on it, the project copies `assets/baselines.ts` into `.storybook/`: its header shows the `afterEach` to add in `preview.ts`.
 
 ## To decide with the user
 
