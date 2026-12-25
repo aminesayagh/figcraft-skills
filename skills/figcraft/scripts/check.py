@@ -189,12 +189,15 @@ def lone_text(n):
 
 def baselines(tree):
     """Horizontal auto layouts whose children hold single texts of different sizes, not aligned on the baseline:
-    the smaller text sits a pixel or two off the larger one's line."""
+    the smaller text sits a pixel or two off the larger one's line. Only inside a component or an instance: the rule is
+    for an app's parts; a landing page or a graphic design may align texts another way (the user, 2026-12-25)."""
     found = []
     for n, main in walk(tree):
         layout = n.get("layout") or {}
         if layout.get("mode") != "horizontal" or layout.get("crossAlign") == "baseline":
             continue
+        if main_of(n, main) is None:
+            continue  # not part of a component: a landing page or a graphic design
         texts = [t for t in map(lone_text, kids(n)) if t and isinstance(t.get("fontSize"), (int, float))]
         sizes = sorted({t["fontSize"] for t in texts}, reverse=True)
         if len(sizes) > 1:
@@ -544,7 +547,9 @@ def sample(path):
             f = ids[name + " badge"] = c("node.create", {"type": "frame", "name": "Badge", "parent": f, "width": 60, "height": 20,
                                                           "props": {"fill": "#E0E0E0", "layout": "horizontal", "padding": 2}})["id"]
         text(name + " count", f, 0, 0, "3 items", fontSize=small)
-    row("Crooked row", 4800, "center")
+        return ids[name]
+    c("component.create", {"ids": [row("Crooked row", 4800, "center")]})  # an app's part
+    row("Landing row", 6400, "center")  # not in a component: a landing page may align texts another way
     row("Baseline row", 5200, "baseline")
     row("Badge row", 5600, "center", small_in_badge=True)
     row("Same size row", 6000, "center", small=14)
@@ -569,6 +574,7 @@ def check():
         want = [f"overlap {i('Over A')} {i('Over B')}", f"overlap {i('Small')} {i('Large')}", f"space {i('Tags')}",
                 f"out {i('Badge')}", f"cut {i('Cut text')}", f"contrast {i('Dim in dark')} Dark", f"contrast {i('Pale icon')}",
                 f"long {i('Chip')} out Label", f"baseline {i('Crooked row')}"]
+        assert f"baseline {i('Landing row')}" not in faults, sorted(faults)
         for key in want:
             assert key in faults, (key, sorted(faults))
         assert any(k.startswith(f"unlinked {i('Unlinked')} ") for k in faults), sorted(faults)
