@@ -3,9 +3,11 @@
 
   change.py try CHANGE FILE         run the change on a copy of FILE; FILE is not touched.
                                     Writes CHANGE.try/changes-N.png (CHANGE without .py or .json): each changed area, before | after,
+                                    lists the layers that moved or changed size without the change naming them,
                                     then lists the faults of the changed frames of the copy (check.py).
   change.py apply CHANGE FILE       run the same change in the open window: back up FILE, run, save,
-                                    check the result is the same picture as the try, print links to the changed frames.
+                                    check the result is the same picture as the try, print links to the changed frames
+                                    and the same list of unasked moves.
 
 CHANGE is one of:
   a .py file with one function, go(call). call(command, params) runs one FigCraft command and returns
@@ -70,8 +72,23 @@ def sha(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
 
 
-def run(change, raw):
-    """Run CHANGE (go(call), or a .json list of commands) with raw (the window or a session). Returns (commands done, error or None)."""
+def ids(value, keys):
+    """The layer ids under KEYS, at any depth of a command's params or result."""
+    out = set()
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in keys:
+                out |= {int(x) for x in (v if isinstance(v, list) else [v]) if str(x).isdigit()}
+            out |= ids(v, keys)
+    elif isinstance(value, list):
+        for v in value:
+            out |= ids(v, keys)
+    return out
+
+
+def run(change, raw, named=None):
+    """Run CHANGE (go(call), or a .json list of commands) with raw (the window or a session). Returns (commands done, error or None).
+    NAMED, a set, receives the ids the change names: the layers its commands target and the ones they create."""
     done = [0]
 
     def call(command, params=None):
@@ -79,6 +96,8 @@ def run(change, raw):
         if not r.get("ok"):
             raise RuntimeError(f"{command} {json.dumps(params, ensure_ascii=False)[:300]} -> {r.get('error') or r}")
         done[0] += 1
+        if named is not None:
+            named.update(ids(params, ("id", "ids", "parent")) | ids(r.get("result"), ("id",)))
         return r.get("result")
 
     try:
@@ -109,6 +128,47 @@ def frames(path):
             xs, ys = zip(*[(a * x + cc * y + e, b * x + d * y + f) for x in (0, n["width"]) for y in (0, n["height"])])
             out[page["name"]].append((c, n["name"], (min(xs), min(ys), max(xs), max(ys))))
     return out
+
+
+def layers(path):
+    """{id: (name, parent id or None, (x, y, width, height) in its parent, children ids)} of every layer and page, an instance's copies included."""
+    nodes = json.loads(zipfile.ZipFile(path).read("document.json"))["nodes"]
+
+    def full(n):  # a copy in an instance is saved with what it changes only: the rest is its source's
+        return {**full(nodes[str(n["source"])]), **n} if "source" in n else n
+    out = {}
+    for k, n in nodes.items():
+        n = full(n)
+        t = n.get("transform", [1, 0, 0, 1, 0, 0])
+        out[int(k)] = (n.get("name", ""), n.get("parent"), (t[4], t[5], n.get("width", 0), n.get("height", 0)), n.get("children", []))
+    return out
+
+
+def unasked(before, after, named, link):
+    """Lines, in words, of the layers that moved or changed size in their parent while the change didn't name them.
+    The siblings that only follow a neighbor's new size make one line; the others are grouped by name, parent and move."""
+    a, b = layers(before), layers(after)
+    delta = {i: tuple(round(q - p, 2) for p, q in zip(a[i][2], b[i][2])) for i in b if i in a and a[i][1] == b[i][1] is not None}
+    moved = {i: d for i, d in delta.items() if any(d) and i not in named}
+    follow = []
+    for i, (_, _, dw, dh) in sorted(delta.items()):
+        kids = b[b[i][1]][3]
+        later = kids[kids.index(i) + 1:] if i in kids else []
+        for axis, grow, size, where in ((1, dh, "height", "below"), (0, dw, "width", "right of")):
+            shift = tuple(grow if k == axis else 0 for k in range(4))
+            if grow and (f := [j for j in later if moved.get(j) == shift]):
+                for j in f:
+                    del moved[j]
+                follow.append(f"{len(f)} layers {where} [{b[i][0]}]({link(i)}) follow its new {size}: {'xy'[axis]} {grow:+g}")
+    groups = {}
+    for i, d in moved.items():
+        groups.setdefault((b[i][0], b[b[i][1]][0], d), []).append(i)
+    lines = []
+    for (name, parent, d), group in sorted(groups.items(), key=lambda g: (-len(g[1]), g[0][0])):
+        what = ", ".join(f"{k} {v:+g}" for k, v in zip("xywh", d) if v)
+        where = " ".join(f"[{k + 1}]({link(i)})" for k, i in enumerate(sorted(group)[:10])) + (" …" if len(group) > 10 else "")
+        lines.append(f"{len(group)} × {name}, in {parent}: {what} ({where})")
+    return lines + follow
 
 
 def render(path, page, out):
@@ -200,7 +260,8 @@ def rehearse(change, file):
     try:
         if not (r := s.tool("open_file", {"path": copy}))["ok"]:
             sys.exit(f"cannot open the copy: {r['error']}")
-        done, err = run(change, s.call)
+        named = set()
+        done, err = run(change, s.call, named)
         if err:
             sys.exit(f"the try stopped after {done} commands: {err}")
         if not (r := s.tool("save_file", {"path": copy}))["ok"]:
@@ -208,11 +269,13 @@ def rehearse(change, file):
     finally:
         s.close()
     changed, sheets = pictures(file, copy, out)
-    json.dump({"file": file, "file_sha": sha(file), "change_sha": sha(change), "changed": changed},
+    moves = unasked(file, copy, named, lambda i: live.url(file, i))
+    json.dump({"file": file, "file_sha": sha(file), "change_sha": sha(change), "changed": changed, "unasked": moves},
               open(f"{out}/state.json", "w"), indent=1)
     print(done, "commands on a copy. Changed:", ", ".join(f"{p} ({len(a)} areas)" for p, a in changed.items()) or "nothing")
     for p in sheets:
         print("picture (before | after):", p)
+    say_unasked(moves)
     import check  # here: check.py imports this file
     touched = [i for page, boxes in changed.items() for i, _, (x0, y0, x1, y1) in frames(copy).get(page, [])
                if any(x0 < r and l < x1 and y0 < b and t < y1 for l, t, r, b in boxes)]
@@ -220,6 +283,13 @@ def rehearse(change, file):
         print("checks of the changed frames (on the copy):")
         print(check.report(copy, touched, link=file))
     return changed, sheets
+
+
+def say_unasked(moves):
+    if moves:
+        print("moved without being asked (the change didn't name these layers; look at them):")
+        for line in moves:
+            print("-", line)
 
 
 def apply(change, file, raw=None, backups=live.BACKUPS):
@@ -265,6 +335,7 @@ def apply(change, file, raw=None, backups=live.BACKUPS):
         for i, name, (x0, y0, x1, y1) in frames(file).get(page, []):
             if any(x0 < r and l < x1 and y0 < b and t < y1 for l, t, r, b in boxes):
                 print(f"[{name}]({live.url(file, i)})")
+    say_unasked(state.get("unasked"))
     if differ:
         sys.exit(f"saved, but NOT the same picture as the try on: {', '.join(differ)}. Look before going on; backup: {backup}")
     print("same picture as the try")
@@ -302,6 +373,7 @@ def check():
         printed, err = quiet(rehearse, change, file)
         assert err is None, err
         assert "checks of the changed frames" in printed and printed.rstrip().endswith("no fault"), printed
+        assert "without being asked" not in printed, "nothing moved unasked: no list"
         changed, sheets = json.load(open(f"{t}/change.try/state.json"))["changed"], os.listdir(f"{t}/change.try")
         assert sha(file) == before, "the try touched the file"
         assert list(changed) == ["Page 1"] and len(changed["Page 1"]) == 1, changed
@@ -310,7 +382,7 @@ def check():
         pic = Image.open(f"{t}/change.try/changes-1.png")
         assert pic.height < 300 and "changes-2.png" not in sheets, "only the changed area, not the whole page"
 
-        def window(unsaved=(), fail_at=None):
+        def window(unsaved=(), fail_at=None, file=file):
             """A fake window: a session on FILE itself, with chosen unsaved changes and a command that fails."""
             s, log = Headless(t), {"saved": False, "n": 0}
             s.tool("open_file", {"path": file})
@@ -343,6 +415,37 @@ def check():
         assert err is None and printed.startswith("2 commands"), (printed, err)
         assert doc("listed")["nodes"] == doc("change")["nodes"], "a .json change differs from its go()"
         assert json.load(open(f"{t}/listed.try/state.json"))["changed"] == changed
+
+        # what moved without being asked: siblings that follow a taller neighbor in an auto layout make one line,
+        # the copies of an icon moved in its component another; the layers the change names are not listed
+        card = f"{t}/card.figcraft"
+        s = Headless(t)
+        new = lambda **p: s.call("node.create", p)["result"]["id"]
+        box = new(type="frame", name="Card", x=0, y=0, width=300, height=400, props={"layout": "vertical"})
+        head = new(type="frame", name="Card head", parent=box, width=300, height=50)
+        for n in ("Body", "Foot"):
+            new(type="frame", name=n, parent=box, width=300, height=50)
+        btn = new(type="frame", name="Btn", x=600, y=0, width=60, height=30)
+        icon = new(type="rectangle", name="Icon", parent=btn, x=5, y=5, width=10, height=10)
+        main = s.call("component.create", {"ids": [btn]})["result"]["id"]
+        copies = [s.call("instance.create", {"component": main, "x": 600, "y": y})["result"]["id"] for y in (100, 200)]
+        assert s.tool("save_file", {"path": card})["ok"]
+        s.close()
+        copies = [layers(card)[i][3][0] for i in copies]  # the copy of Icon in each instance
+        moves = f"{t}/moves.py"
+        open(moves, "w").write('def go(call):\n'
+                               f'    call("node.set", {{"ids": [{head}], "height": 66}})\n'
+                               f'    call("node.set", {{"ids": [{icon}], "x": 13}})\n')
+        url = lambda i: live.url(card, i)
+        expected = [f"2 × Icon, in Btn: x +8 ([1]({url(copies[0])}) [2]({url(copies[1])}))",
+                    f"2 layers below [Card head]({url(head)}) follow its new height: y +16"]
+        printed, err = quiet(rehearse, moves, card)
+        assert err is None and json.load(open(f"{t}/moves.try/state.json"))["unasked"] == expected, (printed, err)
+        assert "moved without being asked" in printed and all(f"- {line}" in printed for line in expected), printed
+        s, raw, log = window(file=card)
+        printed, err = quiet(apply, moves, card, raw, f"{t}/backups-card")
+        s.close()
+        assert err is None and all(f"- {line}" in printed for line in expected), (printed, err)
 
         # unsaved changes in the window: refused, shown, nothing done
         padding = {"set": {"id": 2, "prop": "paddingTop", "value": 8}}
