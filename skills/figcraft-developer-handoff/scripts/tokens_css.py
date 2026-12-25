@@ -14,6 +14,7 @@ Other modes go in [data-<collection>="<mode>"] blocks; the first mode is in :roo
 """
 import contextlib, io, json, os, re, sys, tempfile, zipfile
 
+PREFIX = "app"  # also the default of handoff.py
 UNITLESS = re.compile(r"weight|opacity|ratio|scale|z-?index|line-?height|^z/", re.I)
 SKIP_DIRS = {"node_modules", "dist", "build", "storybook-static", "coverage"}
 COLOR = re.compile(r"(?<![\w&/])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b|\b(?:rgba?|hsla?|oklch|oklab)\([^)]*\)")
@@ -234,7 +235,7 @@ if __name__ == "__main__":
         check()
         sys.exit()
     opt = lambda k, default=None: a.pop(a.index(k) + 1) if k in a[:-1] else default
-    prefix, scan = opt("--prefix", "app"), opt("--scan")
+    prefix, scan = opt("--prefix", PREFIX), opt("--scan")
     check_ = "--check" in a
     a = [x for x in a if x not in ("--check", "--prefix", "--scan")]
     if len(a) != 2 or not (check_ or a[1].endswith(".css")):  # --check also reads a built file (.js holding the CSS)

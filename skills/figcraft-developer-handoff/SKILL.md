@@ -27,13 +27,16 @@ Show it to the user, and wait for a yes. Personal details, client comments and l
 
 ## 3. Pack
 
-`python3 scripts/handoff.py FILE OUT.zip --rules rules.md "Screen" "Screen" ...`
+`python3 scripts/handoff.py FILE OUT.zip --rules rules.md --prefix app "Screen" "Screen" ...`
+
+`--prefix` is the project's prefix for the CSS names, the same as in step 5 (`app` when not given).
 
 The script converts; nothing is converted by hand. (User, 2026-11-30: media in a format the developer can explore, like WebP; colors in hex and OKLCH; the font families.)
 
 | In the zip | From | Format |
 | -- | -- | -- |
-| `tokens/` | Variables, per mode; color styles; components and their variants | JSON and CSS; each color in hex and OKLCH |
+| `tokens/tokens.json`, `tokens/components.json` | Variables, per mode; color styles; components and their variants | JSON; each color in hex and OKLCH |
+| `tokens/tokens.css` | Variables, with the project's prefix | The CSS file of step 5 |
 | `fonts.json`, `tokens/fonts.css` | The font families, with their weights and sizes | JSON and CSS |
 | `fonts/` | The font files of these styles, from this machine | As installed |
 | `media/images/` | Images used in these screens | WebP, quality 90, same size in pixels |
@@ -43,6 +46,7 @@ The script converts; nothing is converted by hand. (User, 2026-11-30: media in a
 | `rules.md`, `README.md` | Step 2; the contents and the warnings | Text |
 
 - All the variables of the file go in, also the ones the screens don't use.
+- `tokens.css` is what `tokens_css.py` writes (step 5): colors in hex, Light and Dark in `light-dark()`. Color styles are not variables: they are in `tokens.json` only, and the script warns about it.
 - The modes are in the zip, the breakpoints are not: the design doesn't have them.
 - Icons stay SVG: it is sharp at every size, and opens in a browser.
 - The font files found on this machine go in `fonts/` (user, 2026-11-30). A file that isn't here is a warning: the developer gets it from its source. The license of each font is for the user to check.
