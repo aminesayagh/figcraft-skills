@@ -4,10 +4,13 @@
   live.py status FILE                  unsaved changes and open comments
   live.py call FILE COMMAND [JSON]     one command
   live.py apply commands.json FILE     back up FILE, run every command, save; stops at the first error, unsaved
+  live.py link FILE "NAME" [...]       Markdown links to the layers with these names, for the chat
+  live.py show LINK                    go to the layer of a link, in the open window (a click on it does this)
 
 Every command names FILE: without it, FigCraft uses the tab in front, which may be another file.
 """
 import datetime, glob, json, os, shutil, socket, sys
+from urllib.parse import parse_qs, quote, urlsplit
 
 BACKUPS = os.path.expanduser("~/.local/share/figcraft-backups")
 
@@ -68,6 +71,29 @@ def apply(path, file):
     print(len(steps), "steps done, saved")
 
 
+def link(file, names):
+    """The largest layer of each name. The link names its file: a layer's number alone could match another tab's."""
+    call, file = connect(file), os.path.abspath(os.path.expanduser(file))
+    for name in names:
+        found = [n for i in call("node.find", {"name": name, "limit": 500})["result"]["ids"]
+                 if (n := call("node.get", {"id": i})["result"])["name"] == name]
+        best = max(found, key=lambda n: n["width"] * n["height"], default=None)
+        print(f"[{name}](figcraft://node/{best['id']}?file={quote(file)})" if best else f"{name}: no layer has this name")
+
+
+def show(url):
+    u = urlsplit(url)
+    node, file = u.path.strip("/"), parse_qs(u.query).get("file", [""])[0]
+    if u.scheme != "figcraft" or u.netloc != "node" or not node.isdigit() or not file.endswith(".figcraft"):
+        sys.exit(f"not a link to a layer of a file: {url}")
+    call = connect(file)
+    # ponytail: window 0 is the main one; ask window.list if files are ever kept in several windows
+    for command, params in (("file.open", {"path": file}), ("select.set", {"ids": [int(node)]}), ("view.zoomSelection", {}), ("window.focus", {"id": 0})):
+        r = call(command, params)
+        if not r.get("ok"):
+            sys.exit(f"{command}: {r.get('error')}")
+
+
 def main(a):
     if a[:1] == ["status"] and len(a) == 2:
         call = connect(a[1])
@@ -80,6 +106,10 @@ def main(a):
         print(json.dumps(connect(a[1])(a[2], json.loads(a[3]) if len(a) == 4 else {}), ensure_ascii=False))
     elif a[:1] == ["apply"] and len(a) == 3:
         apply(a[1], a[2])
+    elif a[:1] == ["link"] and len(a) > 2:
+        link(a[1], a[2:])
+    elif a[:1] == ["show"] and len(a) == 2:
+        show(a[1])
     else:
         sys.exit(__doc__)
 
