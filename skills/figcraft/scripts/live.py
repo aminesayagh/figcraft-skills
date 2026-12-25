@@ -7,6 +7,7 @@
   live.py link FILE "NAME" [...]       Markdown links to the layers with these names, for the chat
   live.py show LINK                    go to the layer of a link, in the open window (a click on it does this)
 
+A change written in Python (results read as it goes) goes through change.py instead: a try on a copy, then here.
 Every command names FILE: without it, FigCraft uses the tab in front, which may be another file.
 """
 import datetime, glob, json, os, shutil, socket, sys
@@ -71,14 +72,19 @@ def apply(path, file):
     print(len(steps), "steps done, saved")
 
 
+def url(file, node):
+    """A link to one layer. It names its file: a layer's number alone could match another tab's."""
+    return f"figcraft://node/{node}?file={quote(os.path.abspath(os.path.expanduser(file)))}"
+
+
 def link(file, names):
-    """The largest layer of each name. The link names its file: a layer's number alone could match another tab's."""
-    call, file = connect(file), os.path.abspath(os.path.expanduser(file))
+    """The largest layer of each name."""
+    call = connect(file)
     for name in names:
         found = [n for i in call("node.find", {"name": name, "limit": 500})["result"]["ids"]
                  if (n := call("node.get", {"id": i})["result"])["name"] == name]
         best = max(found, key=lambda n: n["width"] * n["height"], default=None)
-        print(f"[{name}](figcraft://node/{best['id']}?file={quote(file)})" if best else f"{name}: no layer has this name")
+        print(f"[{name}]({url(file, best['id'])})" if best else f"{name}: no layer has this name")
 
 
 def show(url):

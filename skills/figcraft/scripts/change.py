@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Make a design change: first on a copy, then in the open FigCraft window.
+
+  change.py try CHANGE.py FILE      run the change on a copy of FILE; FILE is not touched.
+                                    Writes CHANGE.try/changes-N.png: each changed area, before | after.
+  change.py apply CHANGE.py FILE    run the same change in the open window: back up FILE, run, save,
+                                    check the result is the same picture as the try, print links to the changed frames.
+
+CHANGE.py holds one function, go(call). call(command, params) runs one FigCraft command and returns
+its result (the id of a new layer, a size...); a failing command stops the change.
+apply refuses when the window has unsaved changes (comments aside), or when FILE or CHANGE.py changed
+since the try. When a command fails, it stops, saves nothing, and says how to go back.
+"""
+import datetime, hashlib, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, zipfile
+from contextlib import redirect_stdout
+from PIL import Image, ImageChops
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import live
+
+CELL, MARGIN, PIECE, SHEET = 32, 48, 1000, 3000  # pixels: grid of the diff, context around a change, tallest piece, tallest picture
+
+
+class Headless:
+    """A FigCraft session without a window, confined to one folder. call() answers as the window does."""
+
+    def __init__(self, root):
+        self.p = subprocess.Popen(["figcraft-cli", "mcp", "--headless", "--automation-read-root", root, "--automation-write-root", root],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.n = 0
+        self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "change.py", "version": "1"}})
+        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def send(self, message):
+        self.p.stdin.write(json.dumps(message) + "\n")
+        self.p.stdin.flush()
+
+    def rpc(self, method, params):
+        self.n += 1
+        self.send({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params})
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                sys.exit("figcraft-cli mcp stopped")
+            if (m := json.loads(line)).get("id") == self.n:
+                return m
+
+    def tool(self, name, args):
+        r = self.rpc("tools/call", {"name": name, "arguments": args}).get("result", {})
+        text = "".join(c.get("text", "") for c in r.get("content", []))
+        try:
+            value = json.loads(text)
+        except ValueError:
+            value = text
+        return {"ok": "content" in r and not r.get("isError"), "result": value, "error": text}
+
+    def call(self, command, params=None):
+        return self.tool("run_command", {"command": command, "params": params or {}})
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait()
+
+
+def sha(path):
+    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+
+def run(change, raw):
+    """Run go(call) of CHANGE with raw (the window or a session). Returns (commands done, error or None)."""
+    done = [0]
+
+    def call(command, params=None):
+        r = raw(command, params or {})
+        if not r.get("ok"):
+            raise RuntimeError(f"{command} {json.dumps(params, ensure_ascii=False)[:300]} -> {r.get('error') or r}")
+        done[0] += 1
+        return r.get("result")
+
+    spec = importlib.util.spec_from_file_location("change", change)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+        module.go(call)
+    except Exception as e:  # a failing command, or an error in the change's own code
+        return done[0], f"{type(e).__name__}: {e}"
+    return done[0], None
+
+
+def frames(path):
+    """{page name: [(id, name, (x0, y0, x1, y1)) of each top-level layer]}, in page units."""
+    nodes = json.loads(zipfile.ZipFile(path).read("document.json"))["nodes"]
+    out = {}
+    for page in (n for n in nodes.values() if n["type"] == "page"):
+        out[page["name"]] = []
+        for c in page.get("children", []):
+            n = nodes[str(c)]
+            a, b, cc, d, e, f = n.get("transform", [1, 0, 0, 1, 0, 0])
+            xs, ys = zip(*[(a * x + cc * y + e, b * x + d * y + f) for x in (0, n["width"]) for y in (0, n["height"])])
+            out[page["name"]].append((c, n["name"], (min(xs), min(ys), max(xs), max(ys))))
+    return out
+
+
+def render(path, page, out):
+    """The page as a picture, and its top-left corner in page units (or None, None: nothing drawn)."""
+    subprocess.run(["figcraft-cli", "render", path, "-o", out, "--page", page, "--scale", "1"], capture_output=True)
+    boxes = [b for _, _, b in frames(path).get(page, [])]
+    if not os.path.exists(out) or not boxes:
+        return None, None
+    return Image.open(out).convert("RGBA"), (int(min(b[0] for b in boxes) // 1), int(min(b[1] for b in boxes) // 1))
+
+
+def areas(a, b):
+    """The changed areas between two pictures of the same size, grouped, with some context around."""
+    diff = ImageChops.difference(a, b)
+    if not diff.getbbox(alpha_only=False):
+        return []
+    w, h = a.size
+    cells = {(x, y) for y in range(0, h, CELL) for x in range(0, w, CELL)
+             if diff.crop((x, y, x + CELL, y + CELL)).getbbox(alpha_only=False)}
+    found = []
+    while cells:
+        stack, group = [cells.pop()], []
+        while stack:
+            x, y = stack.pop()
+            group.append((x, y))
+            for near in [(x + i * CELL, y + j * CELL) for i in range(-2, 3) for j in range(-2, 3)]:
+                if near in cells:
+                    cells.remove(near)
+                    stack.append(near)
+        xs, ys = [x for x, _ in group], [y for _, y in group]
+        found.append((max(min(xs) - MARGIN, 0), max(min(ys) - MARGIN, 0), min(max(xs) + CELL + MARGIN, w), min(max(ys) + CELL + MARGIN, h)))
+    return sorted(found, key=lambda r: (r[1], r[0]))
+
+
+def pictures(before, after, out):
+    """Compare every page of two files. Writes after-N.png and changes-N.png into OUT. Returns {page: [areas in page units]}."""
+    changed, rows = {}, []
+    with tempfile.TemporaryDirectory() as tmp:
+        for k, page in enumerate(sorted(set(frames(before)) | set(frames(after)))):
+            a, oa = render(before, page, f"{tmp}/b.png")
+            b, ob = render(after, page, f"{tmp}/a.png")
+            if b:
+                b.save(f"{out}/after-{k}.png")
+            if not a and not b:
+                continue
+            # the two renders start at the top-left of their content: put both on one canvas in page units
+            corners = [o for o in (oa, ob) if o]
+            x0, y0 = min(o[0] for o in corners), min(o[1] for o in corners)
+            x1 = max(o[0] + i.width for o, i in ((oa, a), (ob, b)) if i)
+            y1 = max(o[1] + i.height for o, i in ((oa, a), (ob, b)) if i)
+            ca, cb = (Image.new("RGBA", (x1 - x0, y1 - y0)) for _ in "ab")
+            for canvas, o, i in ((ca, oa, a), (cb, ob, b)):
+                if i:
+                    canvas.paste(i, (o[0] - x0, o[1] - y0))
+            found = areas(ca, cb)
+            if found:
+                changed[page] = [(l + x0, t + y0, r + x0, btm + y0) for l, t, r, btm in found]
+            for l, t, r, btm in found:
+                for top in range(t, btm, PIECE):  # a tall area is cut into pieces that stay readable
+                    box = (l, top, r, min(top + PIECE, btm))
+                    rows.append((ca.crop(box), cb.crop(box)))
+    sheets, sheet = [], []
+    for row in rows + [None]:
+        if row is None or sheet and sum(r[0].height + 24 for r in sheet) + row[0].height > SHEET:
+            if sheet:
+                width = max(a.width + b.width for a, b in sheet) + 24
+                img = Image.new("RGBA", (width, sum(a.height + 24 for a, _ in sheet) - 24), (128, 128, 128, 255))
+                y = 0
+                for a, b in sheet:
+                    for x, i in ((0, a), (a.width + 24, b)):
+                        img.paste(Image.alpha_composite(Image.new("RGBA", i.size, "white"), i), (x, y))
+                    y += a.height + 24
+                sheets.append(f"{out}/changes-{len(sheets) + 1}.png")
+                img.convert("RGB").save(sheets[-1])
+            sheet = []
+        if row:
+            sheet.append(row)
+    return changed, sheets
+
+
+def rehearse(change, file):
+    change, file = os.path.abspath(change), os.path.abspath(os.path.expanduser(file))
+    out = os.path.splitext(change)[0] + ".try"
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    copy = os.path.join(out, "copy.figcraft")
+    shutil.copy2(file, copy)
+    s = Headless(out)
+    try:
+        if not (r := s.tool("open_file", {"path": copy}))["ok"]:
+            sys.exit(f"cannot open the copy: {r['error']}")
+        done, err = run(change, s.call)
+        if err:
+            sys.exit(f"the try stopped after {done} commands: {err}")
+        if not (r := s.tool("save_file", {"path": copy}))["ok"]:
+            sys.exit(f"cannot save the copy: {r['error']}")
+    finally:
+        s.close()
+    changed, sheets = pictures(file, copy, out)
+    json.dump({"file": file, "file_sha": sha(file), "change_sha": sha(change), "changed": changed},
+              open(f"{out}/state.json", "w"), indent=1)
+    print(done, "commands on a copy. Changed:", ", ".join(f"{p} ({len(a)} areas)" for p, a in changed.items()) or "nothing")
+    for p in sheets:
+        print("picture (before | after):", p)
+    return changed, sheets
+
+
+def apply(change, file, raw=None, backups=live.BACKUPS):
+    change, file = os.path.abspath(change), os.path.abspath(os.path.expanduser(file))
+    out = os.path.splitext(change)[0] + ".try"
+    try:
+        state = json.load(open(f"{out}/state.json"))
+    except FileNotFoundError:
+        sys.exit(f"no try for this change: run `change.py try {change} {file}` first")
+    if state["file"] != file:
+        sys.exit(f"the try was made on {state['file']}, not on {file}")
+    if sha(file) != state["file_sha"]:
+        sys.exit(f"{file} changed since the try. Nothing was done: run the try again.")
+    if sha(change) != state["change_sha"]:
+        sys.exit(f"{change} changed since the try. Nothing was done: run the try again.")
+    raw = raw or live.connect(file)
+    other = [c for c in live.unsaved(raw) if not live.is_comment(c)]
+    if other:
+        for c in other:
+            print("unsaved:", json.dumps(c, ensure_ascii=False)[:300])
+        sys.exit(f"{len(other)} unsaved changes in the window (above). Nothing was done: ask the user to save (Ctrl+S) or undo them, then try again.")
+    os.makedirs(backups, exist_ok=True)
+    backup = os.path.join(backups, f"{os.path.basename(file)[:-len('.figcraft')]}-{datetime.datetime.now():%Y%m%d-%H%M%S}.figcraft")
+    shutil.copy2(file, backup)
+    print("backup:", backup)
+    done, err = run(change, raw)
+    if err:
+        sys.exit(f"STOPPED after {done} commands, nothing saved: {err}\n"
+                 f"To go back: undo {done} times in the window (Ctrl+Z), or close the file without saving. "
+                 f"The file on disk is as it was; a copy is in {backup}")
+    if not (r := raw("file.save", {})).get("ok"):
+        sys.exit(f"{done} commands done, but the save failed: {r}. Backup: {backup}")
+    print(done, "commands done, saved")
+    differ = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for k, page in enumerate(sorted(frames(file))):
+            now, _ = render(file, page, f"{tmp}/p.png")
+            was = f"{out}/after-{k}.png"
+            was = Image.open(was).convert("RGBA") if os.path.exists(was) else None
+            if (now is None) != (was is None) or now and (now.size != was.size or ImageChops.difference(now, was).getbbox(alpha_only=False)):
+                differ.append(page)
+    for page, boxes in state["changed"].items():
+        for i, name, (x0, y0, x1, y1) in frames(file).get(page, []):
+            if any(x0 < r and l < x1 and y0 < b and t < y1 for l, t, r, b in boxes):
+                print(f"[{name}]({live.url(file, i)})")
+    if differ:
+        sys.exit(f"saved, but NOT the same picture as the try on: {', '.join(differ)}. Look before going on; backup: {backup}")
+    print("same picture as the try")
+
+
+def check():
+    """Invented data, no window: a small file, a change, and every refusal of apply."""
+    with tempfile.TemporaryDirectory() as t:
+        file, change, backups = f"{t}/small.figcraft", f"{t}/change.py", f"{t}/backups"
+        s = Headless(t)
+        for name, y in (("Top", 0), ("Bottom", 3000)):  # a tall page: the picture must show the top only
+            assert s.call("node.create", {"type": "frame", "name": name, "x": 0, "y": y, "width": 300, "height": 200})["ok"]
+        assert s.tool("save_file", {"path": file})["ok"]
+        s.close()
+        open(change, "w").write('def go(call):\n'
+                                '    i = call("node.create", {"type": "frame", "name": "Dot", "parent": 2, "x": 20, "y": 20, "width": 40, "height": 40})["id"]\n'
+                                '    call("node.set", {"ids": [i], "fill": "#ff0000"})\n')
+        before = sha(file)
+
+        def quiet(f, *a, **k):
+            """Run f; return (its output, its exit message or None)."""
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                try:
+                    f(*a, **k)
+                except SystemExit as e:
+                    return buf.getvalue(), str(e.code)
+            return buf.getvalue(), None
+
+        _, err = quiet(rehearse, change, file)
+        assert err is None, err
+        changed, sheets = json.load(open(f"{t}/change.try/state.json"))["changed"], os.listdir(f"{t}/change.try")
+        assert sha(file) == before, "the try touched the file"
+        assert list(changed) == ["Page 1"] and len(changed["Page 1"]) == 1, changed
+        l, top, r, btm = changed["Page 1"][0]
+        assert 0 <= l < 20 and 0 <= top < 20 and 60 < r <= 300 and 60 < btm < 200, "the area is around the dot only"
+        pic = Image.open(f"{t}/change.try/changes-1.png")
+        assert pic.height < 300 and "changes-2.png" not in sheets, "only the changed area, not the whole page"
+
+        def window(unsaved=(), fail_at=None):
+            """A fake window: a session on FILE itself, with chosen unsaved changes and a command that fails."""
+            s, log = Headless(t), {"saved": False, "n": 0}
+            s.tool("open_file", {"path": file})
+
+            def raw(command, params):
+                if command == "collab.diff":
+                    return {"ok": True, "result": {"changes": list(unsaved)}}
+                if command == "file.save":
+                    log["saved"] = True
+                    return s.tool("save_file", {"path": file})
+                log["n"] += 1
+                return {"ok": False, "error": "boom"} if log["n"] == fail_at else s.call(command, params)
+            return s, raw, log
+
+        # unsaved changes in the window: refused, shown, nothing done
+        padding = {"set": {"id": 2, "prop": "paddingTop", "value": 8}}
+        comment = {"put": {"entry": {"comment": {"text": "hi"}}}}
+        s, raw, log = window(unsaved=[padding, comment])
+        printed, err = quiet(apply, change, file, raw, backups)
+        s.close()
+        assert err and "1 unsaved" in err and "paddingTop" in printed, (printed, err)
+        assert not log["saved"] and log["n"] == 0 and not os.path.exists(backups) and sha(file) == before
+
+        # the file changed since the try: refused
+        shutil.copy2(file, f"{t}/keep")
+        open(file, "ab").write(b"\0")
+        s, raw, log = window()
+        printed, err = quiet(apply, change, file, raw, backups)
+        s.close()
+        shutil.copy2(f"{t}/keep", file)
+        assert err and "changed since the try" in err and log["n"] == 0 and not log["saved"], (printed, err)
+
+        # a command fails: stop, save nothing, say how to go back
+        s, raw, log = window(fail_at=2)
+        printed, err = quiet(apply, change, file, raw, backups)
+        s.close()
+        assert err and "STOPPED after 1" in err and "Ctrl+Z" in err and backups in err, (printed, err)
+        assert not log["saved"] and sha(file) == before
+
+        # all is well: saved, the same picture as the try, a link to the changed frame
+        s, raw, log = window()
+        printed, err = quiet(apply, change, file, raw, backups)
+        s.close()
+        assert err is None and log["saved"] and sha(file) != before, (printed, err)
+        assert "same picture as the try" in printed and f"[Top]({live.url(file, 2)})" in printed and "Bottom" not in printed, printed
+    print("ok")
+
+
+def main(a):
+    if a == ["--check"]:
+        check()
+    elif len(a) == 3 and a[0] in ("try", "apply"):
+        (rehearse if a[0] == "try" else apply)(a[1], a[2])
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
