@@ -2,7 +2,8 @@
 """Make a design change: first on a copy, then in the open FigCraft window.
 
   change.py try CHANGE.py FILE      run the change on a copy of FILE; FILE is not touched.
-                                    Writes CHANGE.try/changes-N.png: each changed area, before | after.
+                                    Writes CHANGE.try/changes-N.png: each changed area, before | after,
+                                    then lists the faults of the changed frames of the copy (check.py).
   change.py apply CHANGE.py FILE    run the same change in the open window: back up FILE, run, save,
                                     check the result is the same picture as the try, print links to the changed frames.
 
@@ -205,6 +206,12 @@ def rehearse(change, file):
     print(done, "commands on a copy. Changed:", ", ".join(f"{p} ({len(a)} areas)" for p, a in changed.items()) or "nothing")
     for p in sheets:
         print("picture (before | after):", p)
+    import check  # here: check.py imports this file
+    touched = [i for page, boxes in changed.items() for i, _, (x0, y0, x1, y1) in frames(copy).get(page, [])
+               if any(x0 < r and l < x1 and y0 < b and t < y1 for l, t, r, b in boxes)]
+    if touched:  # the links open the user's file: a layer the change adds is there only after apply
+        print("checks of the changed frames (on the copy):")
+        print(check.report(copy, touched, link=file))
     return changed, sheets
 
 
@@ -285,8 +292,9 @@ def check():
                     return buf.getvalue(), str(e.code)
             return buf.getvalue(), None
 
-        _, err = quiet(rehearse, change, file)
+        printed, err = quiet(rehearse, change, file)
         assert err is None, err
+        assert "checks of the changed frames" in printed and printed.rstrip().endswith("no fault"), printed
         changed, sheets = json.load(open(f"{t}/change.try/state.json"))["changed"], os.listdir(f"{t}/change.try")
         assert sha(file) == before, "the try touched the file"
         assert list(changed) == ["Page 1"] and len(changed["Page 1"]) == 1, changed
@@ -309,6 +317,14 @@ def check():
                 log["n"] += 1
                 return {"ok": False, "error": "boom"} if log["n"] == fail_at else s.call(command, params)
             return s, raw, log
+
+        # a try lists the faults of the frames it changed, the others aside
+        bad = f"{t}/bad.py"
+        open(bad, "w").write('def go(call):\n'
+                             '    call("node.create", {"type": "rectangle", "name": "Wide", "parent": 3, "x": 250, "y": 20, "width": 100, "height": 40})\n')
+        printed, err = quiet(rehearse, bad, file)
+        assert err is None and "[Wide](" in printed and "goes out of [Bottom](" in printed and "1 faults" in printed, (printed, err)
+        assert "Key `out" in printed and "[Top](" not in printed and sha(file) == before, printed
 
         # unsaved changes in the window: refused, shown, nothing done
         padding = {"set": {"id": 2, "prop": "paddingTop", "value": 8}}
