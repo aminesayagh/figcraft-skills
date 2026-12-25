@@ -46,7 +46,7 @@ The script converts; nothing is converted by hand. (User, 2026-11-30: media in a
 | `rules.md`, `README.md` | Step 2; the contents and the warnings | Text |
 
 - All the variables of the file go in, also the ones the screens don't use.
-- `tokens.css` is what `tokens_css.py` writes (step 5): colors in hex, Light and Dark in `light-dark()`. Color styles are not variables: they are in `tokens.json` only, and the script warns about it.
+- `tokens.css` is what `tokens_css.py` writes (step 5): colors in oklch, font sizes in rem, Light and Dark in `light-dark()`. `tokens.json` keeps each color in hex and OKLCH. Color styles are not variables: they are in `tokens.json` only, and the script warns about it.
 - The modes are in the zip, the breakpoints are not: the design doesn't have them.
 - Icons stay SVG: it is sharp at every size, and opens in a browser.
 - The font files found on this machine go in `fonts/` (user, 2026-11-30). A file that isn't here is a warning: the developer gets it from its source. The license of each font is for the user to check.
@@ -62,8 +62,13 @@ Report: the path of the zip and its size, the counts, the warnings, what the dev
 
 The CSS file of the variables comes from the design (user, 2026-12-25: the design leads; the script reports and never changes the design).
 
+**Units in code** (user, 2026-12-25): a font size is in rem or em, never px. A color is in oklch, never hex. The design keeps its px and hex. The script converts; nothing is converted by hand, and there is no flag to remember.
+
 - Write: `python3 scripts/tokens_css.py FILE src/theme/tokens.css --prefix app`. Names are the design's with the project's prefix: `color/text/muted` becomes `--app-color-text-muted`. A collection with a Light and a Dark mode gives `light-dark(light, dark)`, or one value when both are the same. Run twice, the second run says `unchanged`.
-- Check: the same command with `--check`, and `--scan src` to list the colors written by hand in `.css`, `.ts`, `.tsx` and `.html` files. Nothing changes. Each missing, extra or different variable is listed, and the command fails (exit 1). The colors written by hand are a separate list, which does not fail: say which ones equal a variable.
+  - Font sizes in rem, 16px = 1rem (14 gives `0.875rem`). A font size is a variable with the Font size scope, or named `text/…` or `font-size/…` when no scope says otherwise.
+  - Other sizes stay in px. `--rem text,space` also puts these kinds in rem: `space`, `radius`, `border`.
+  - The file is written again only if nothing would be lost. A declaration the design doesn't have (a font family the developer added) stops the script, file unchanged, with the list. Move it to another file, or add `--force` to drop it.
+- Check: the same command with `--check`, and `--scan src` to list the colors and px font sizes written by hand in `.css`, `.ts`, `.tsx` and `.html` files. Nothing changes. Values are compared, not text: `#3168ff` equals `oklch(0.5756 0.2319 264.65)`, `14px` equals `0.875rem`. Each missing, extra or different variable is listed, then each unit against the rule; either fails the command (exit 1). The lists from `--scan` (colors in any notation, `font-size`, `font`, `fontSize`, Tailwind `text-[14px]`) do not fail: say which ones equal a variable.
 - `light-dark()` needs Chrome 123+ and a `color-scheme` on the element. A minifier can rewrite it: also run `--check` on the built file (`.css`, or the `.js` that holds the CSS of a shadow root). Variables of the project that aren't the design's show as extra: say so, don't count them as faults.
 
 ## 6. Each drawing beside its story
