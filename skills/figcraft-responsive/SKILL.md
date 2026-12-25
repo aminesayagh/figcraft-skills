@@ -48,9 +48,9 @@ Wait for a yes. The user may draw a wireframe instead.
 
 ## 3. Draw
 
-- Build the commands and try them on a copy (`figcraft-cli run`): duplicate the source, put the copy at the next free place of its row, set the width, then `variable.setMode`. A copy of a main component is an instance: check what the duplicate gives.
+- Build the commands (`commands.json`) and try them on a copy (`change.py try commands.json FILE`, in `figcraft/scripts`): duplicate the source, put the copy at the next free place of its row, set the width, then `variable.setMode`. A copy of a main component is an instance: check what the duplicate gives.
 - **The source screen must not move:** `compare.py` of the `figcraft` skill on all the other screens.
-- Then live with `live.py apply` (backup and save). Name: `Home / Mobile`, as the other screens of the file.
+- Look at the picture of the try and show it. After the user's yes, live with `change.py apply commands.json FILE` (backup and save). Name: `Home / Mobile`, as the other screens of the file.
 - Links of the prototype: the copy keeps the links of the source. List the ones that still go to the other size.
 
 ## 4. Review

@@ -7,7 +7,7 @@ description: Put a FigCraft file in order without changing its look — set the 
 
 The scripts do the reading, naming, placing and checking. Claude reads their output, corrects the few lines that are wrong, and talks with the user. Don't name layers one by one, and don't read `document.json` by hand.
 
-`O` = `scripts/organize.py` of this skill. `LIVE` and `COMPARE` = `scripts/live.py` and `scripts/compare.py` of the `figcraft` skill.
+`O` = `scripts/organize.py` of this skill. `LIVE`, `CHANGE` and `COMPARE` = `scripts/live.py`, `scripts/change.py` and `scripts/compare.py` of the `figcraft` skill.
 
 ## 1. Scan
 
@@ -40,15 +40,15 @@ The scripts do the reading, naming, placing and checking. Claude reads their out
 
 ## 3. Try on a copy, then show
 
-- `python3 O build plan.json cmds.json`, then `figcraft-cli run cmds.json --in copy.figcraft --out after.figcraft`.
-- `python3 O verify before after` must say "nothing else changed". `python3 COMPARE before after` must say 0 not the same. If not, look: a few pixels on the edge of a text are smoothing after a move (seen: 19 pixels). Anything else: stop and say what differs.
+- `python3 O build plan.json cmds.json`, then `python3 CHANGE try cmds.json FILE`. The changed copy is `cmds.try/copy.figcraft` (`after` below). Look at its pictures.
+- `python3 O verify copy.figcraft after` must say "nothing else changed". `python3 COMPARE copy.figcraft after` must say 0 not the same. If not, look: a few pixels on the edge of a text are smoothing after a move (seen: 19 pixels). Anything else: stop and say what differs.
 - Show in the chat: the columns with their counts, the names grouped by kind with a few examples, and **To decide** (numbered O1, O2…, each with a recommendation): what looks like a leftover (never a logo or brand version), and the names Claude is not sure of.
 
 Wait. The user may validate a part: use `set` for the rest.
 
 ## 4. Apply
 
-- `python3 LIVE apply cmds.json FILE`. It refuses unsaved work, backs up the file in `~/.local/share/figcraft-backups`, runs the steps, and saves.
+- After the user's yes: `python3 CHANGE apply cmds.json FILE`. It refuses unsaved work, backs up the file in `~/.local/share/figcraft-backups`, runs the steps, saves, and checks the picture is the same as the try. If `plan.json` or FILE changed, build and try again first.
 - Then `verify` and `COMPARE` between the backup and the saved file, and `scan` again: it must propose nothing new.
 - Delete nothing. A layer that the user names for deletion is deleted after the rest, on its own.
 
