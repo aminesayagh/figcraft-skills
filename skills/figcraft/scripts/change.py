@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Make a design change: first on a copy, then in the open FigCraft window.
 
-  change.py try CHANGE.py FILE      run the change on a copy of FILE; FILE is not touched.
-                                    Writes CHANGE.try/changes-N.png: each changed area, before | after,
+  change.py try CHANGE FILE         run the change on a copy of FILE; FILE is not touched.
+                                    Writes CHANGE.try/changes-N.png (CHANGE without .py or .json): each changed area, before | after,
                                     then lists the faults of the changed frames of the copy (check.py).
-  change.py apply CHANGE.py FILE    run the same change in the open window: back up FILE, run, save,
+  change.py apply CHANGE FILE       run the same change in the open window: back up FILE, run, save,
                                     check the result is the same picture as the try, print links to the changed frames.
 
-CHANGE.py holds one function, go(call). call(command, params) runs one FigCraft command and returns
-its result (the id of a new layer, a size...); a failing command stops the change.
-apply refuses when the window has unsaved changes (comments aside), or when FILE or CHANGE.py changed
+CHANGE is one of:
+  a .py file with one function, go(call). call(command, params) runs one FigCraft command and returns
+  its result (the id of a new layer, a size...);
+  a .json list of {"command", "params"}, run in order (what the scripts of the other skills write).
+A failing command stops the change.
+apply refuses when the window has unsaved changes (comments aside), or when FILE or CHANGE changed
 since the try. When a command fails, it stops, saves nothing, and says how to go back.
 """
 import datetime, hashlib, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, zipfile
@@ -68,7 +71,7 @@ def sha(path):
 
 
 def run(change, raw):
-    """Run go(call) of CHANGE with raw (the window or a session). Returns (commands done, error or None)."""
+    """Run CHANGE (go(call), or a .json list of commands) with raw (the window or a session). Returns (commands done, error or None)."""
     done = [0]
 
     def call(command, params=None):
@@ -78,11 +81,15 @@ def run(change, raw):
         done[0] += 1
         return r.get("result")
 
-    spec = importlib.util.spec_from_file_location("change", change)
-    module = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(module)
-        module.go(call)
+        if change.endswith(".json"):
+            for step in json.load(open(change)):
+                call(step["command"], step.get("params"))
+        else:
+            spec = importlib.util.spec_from_file_location("change", change)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module.go(call)
     except Exception as e:  # a failing command, or an error in the change's own code
         return done[0], f"{type(e).__name__}: {e}"
     return done[0], None
@@ -325,6 +332,17 @@ def check():
         printed, err = quiet(rehearse, bad, file)
         assert err is None and "[Wide](" in printed and "goes out of [Bottom](" in printed and "1 faults" in printed, (printed, err)
         assert "Key `out" in printed and "[Top](" not in printed and sha(file) == before, printed
+
+        # the same change as a .json list of commands: the same file, the same changed areas as go()
+        doc = lambda name: json.loads(zipfile.ZipFile(f"{t}/{name}.try/copy.figcraft").read("document.json"))
+        dot = next(int(i) for i, n in doc("change")["nodes"].items() if n.get("name") == "Dot")
+        listed = f"{t}/listed.json"
+        json.dump([{"command": "node.create", "params": {"type": "frame", "name": "Dot", "parent": 2, "x": 20, "y": 20, "width": 40, "height": 40}},
+                   {"command": "node.set", "params": {"ids": [dot], "fill": "#ff0000"}}], open(listed, "w"))
+        printed, err = quiet(rehearse, listed, file)
+        assert err is None and printed.startswith("2 commands"), (printed, err)
+        assert doc("listed")["nodes"] == doc("change")["nodes"], "a .json change differs from its go()"
+        assert json.load(open(f"{t}/listed.try/state.json"))["changed"] == changed
 
         # unsaved changes in the window: refused, shown, nothing done
         padding = {"set": {"id": 2, "prop": "paddingTop", "value": 8}}

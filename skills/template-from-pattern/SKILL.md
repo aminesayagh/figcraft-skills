@@ -53,11 +53,11 @@ Then stop and wait for the user's yes, no or changes.
 
 Follow the `figcraft` skill: its rules, and its method. Never write over unsaved changes in the window.
 
-1. **Rehearse on a copy:** start from an instance of the `base` component (detached when parts must move), add the parts with `frame.create`, `shape.rectangle`, `text.create`, `node.set`, at the x and widths `grid.py` gives, with our colors and text styles (the file's variables when it has them). Make it a component (`component.create`), named as validated, with its texts as properties (`component.addProperty`, `component.bindProperty`). `figcraft-cli run script.json --in FILE --out copy.figcraft`.
+1. **Rehearse on a copy:** start from an instance of the `base` component (detached when parts must move), add the parts with `frame.create`, `shape.rectangle`, `text.create`, `node.set`, at the x and widths `grid.py` gives, with our colors and text styles (the file's variables when it has them). Make it a component (`component.create`), named as validated, with its texts as properties (`component.addProperty`, `component.bindProperty`). `python3 ~/.claude/skills/figcraft/scripts/change.py try script.json FILE`: it runs on a copy (`script.try/copy.figcraft`, the `copy.figcraft` below) and pictures what changed.
 2. **Place it** on the format's template row (`base.row`), at the next free position, on the first page.
 3. **Look at it:** `figcraft-cli export copy.figcraft --node ID -o out.png --scale 0.5`, side by side with the reference. Same structure, our style: check both.
 4. **Alignment:** every edge on a grid line or another element's edge. In `factory_content`, `python3 /home/amine/projects/factory/factory_content/tools/align_check.py copy.figcraft ID`.
-5. Show the render to the user. After their yes, **apply live** with `python3 ~/.claude/skills/figcraft/scripts/live.py apply script.json FILE` (it backs up and saves), export the new component again and check it is the same as the rehearsal (`cmp`).
+5. Show the render to the user. After their yes, **apply live** with `python3 ~/.claude/skills/figcraft/scripts/change.py apply script.json FILE` (it backs up and saves), export the new component again and check it is the same as the rehearsal (`cmp`).
 
 ## 5. Record
 

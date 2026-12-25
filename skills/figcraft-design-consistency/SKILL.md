@@ -60,14 +60,14 @@ Continue the numbering in a second report on the same part. A finding the user l
 
 ## 4. Apply only what was picked
 
-- Check that nothing is unsaved (`collab.diff {"against":"saved"}`), then copy the file to the scratchpad. Try the commands on the copy first (`figcraft-cli run`).
-- Variables first (`figcraft-design-variables` rules for names), then links, live in the window.
+- Check that nothing is unsaved (`collab.diff {"against":"saved"}`), then try the commands on a copy first (`change.py try`, below).
+- Variables first (`figcraft-design-variables` rules for names), live in the window, and saved; then links.
 - **Mode:** `variable.setMode {ids:[part], collection:"Sizes", mode}`. Instances follow the mode of the screen they are in (checked).
 - **Link with the script, not by hand:** `python3 scripts/link.py FILE "Part" MODE cmds.json PICKS`. It sets the mode, links in the main component, removes the double transparency, and writes the commands.
   - Colors, radius and border are linked when exactly one variable fits. Text sizes, gaps, paddings, and fully round corners wait for a pick, because an equal value may be made for another use.
   - Run it without picks at the report (step 3): its `LINKED` lines are "To link", its `to pick` lines are the rest. Run it again with the user's answers: `L3`, `L3=space/gap/small`, `794.fontSize=text/body`, `-L2`.
   - It still needs a look: an auto link may be the wrong use (checked: 155 of 158 were right on Tarif Public).
-- **Try and apply:** `figcraft-cli run` on the copy, `compare.py` then `live.py apply` (both in `figcraft/scripts`). Not in the script: `node.set` changes (sizes, icons), and variables to add.
+- **Try and apply:** `change.py try cmds.json FILE`, look at the picture, `compare.py FILE cmds.try/copy.figcraft`, then `change.py apply cmds.json FILE` after the user's yes (both scripts in `figcraft/scripts`). Not in the script: `node.set` changes (sizes, icons), and variables to add.
 - **Transparency is applied twice** if a layer at 90% is linked to a variable at 90% (checked: it becomes 81%). When the variable carries the transparency, set the paint to 100% as well. Strokes too (checked: a 20% outline became 4% and disappeared). The script doesn't see it; only the picture does.
 - Link in the main component, not in its instances. A linked instance is an override.
 - Set the mode on every other screen that uses a changed component, or it takes the first mode.

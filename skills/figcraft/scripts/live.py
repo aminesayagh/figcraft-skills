@@ -3,14 +3,13 @@
 
   live.py status FILE                  unsaved changes and open comments
   live.py call FILE COMMAND [JSON]     one command
-  live.py apply commands.json FILE     back up FILE, run every command, save; stops at the first error, unsaved
   live.py link FILE "NAME" [...]       Markdown links to the layers with these names, for the chat
   live.py show LINK                    go to the layer of a link, in the open window (a click on it does this)
 
-A change written in Python (results read as it goes) goes through change.py instead: a try on a copy, then here.
+A change to the design (in Python, or a list of commands) goes through change.py instead: a try on a copy, then here.
 Every command names FILE: without it, FigCraft uses the tab in front, which may be another file.
 """
-import datetime, glob, json, os, shutil, socket, sys
+import glob, json, os, socket, sys
 from urllib.parse import parse_qs, quote, urlsplit
 
 BACKUPS = os.path.expanduser("~/.local/share/figcraft-backups")
@@ -47,29 +46,6 @@ def unsaved(call):
 
 def is_comment(change):
     return "comment" in (change.get("put") or {}).get("entry", {})
-
-
-def apply(path, file):
-    call = connect(file)
-    other = [c for c in unsaved(call) if not is_comment(c)]
-    if other:
-        sys.exit(f"{len(other)} unsaved changes in the window. Ask the user to save (Ctrl+S). First: {str(other[0])[:300]}")
-    os.makedirs(BACKUPS, exist_ok=True)
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup = os.path.join(BACKUPS, f"{os.path.basename(file)[:-len('.figcraft')]}-{stamp}.figcraft")
-    shutil.copy2(file, backup)
-    print("backup:", backup)
-    steps = json.load(open(path))
-    for i, s in enumerate(steps):
-        r = call(s["command"], s["params"])
-        if not r.get("ok"):
-            sys.exit(f"STOPPED at step {i} of {len(steps)}, not saved: {s} -> {r}")
-        if "page" in s and r["result"]["id"] != s["page"]:
-            sys.exit(f"STOPPED at step {i}: the new page is {r['result']['id']}, expected {s['page']}. Not saved.")
-    r = call("file.save")
-    if not r.get("ok"):
-        sys.exit(f"all steps done, but the save failed: {r}")
-    print(len(steps), "steps done, saved")
 
 
 def url(file, node):
@@ -110,8 +86,6 @@ def main(a):
                 print("open comment", c["id"], "|", c.get("frameName"), "|", c["text"], "|", [x["text"] for x in c.get("replies", [])])
     elif a[:1] == ["call"] and len(a) in (3, 4):
         print(json.dumps(connect(a[1])(a[2], json.loads(a[3]) if len(a) == 4 else {}), ensure_ascii=False))
-    elif a[:1] == ["apply"] and len(a) == 3:
-        apply(a[1], a[2])
     elif a[:1] == ["link"] and len(a) > 2:
         link(a[1], a[2:])
     elif a[:1] == ["show"] and len(a) == 2:
