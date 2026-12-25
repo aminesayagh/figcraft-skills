@@ -207,6 +207,10 @@ def against_rule(have, texts, prefix):
     return out
 
 
+# /* */, <!-- --> and // to the end of the line (not the // of a URL: "https://")
+COMMENT = re.compile(r"/\*.*?\*/|<!--.*?-->|(?<![:\w\"'/])//[^\n]*", re.S)
+
+
 def hand_values(root, skip, colors, sizes):
     """Colors and px font sizes written by hand in .css, .ts, .tsx and .html files of root:
     two lists of (path:line, value, the variable it equals)."""
@@ -217,7 +221,8 @@ def hand_values(root, skip, colors, sizes):
             p = os.path.join(d, f)
             if not f.endswith((".css", ".ts", ".tsx", ".html")) or os.path.abspath(p) == skip:
                 continue
-            for i, line in enumerate(open(p, encoding="utf-8", errors="replace"), 1):
+            text = COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), open(p, encoding="utf-8", errors="replace").read())
+            for i, line in enumerate(text.splitlines(), 1):  # comments blanked: "(#184)" there is an issue, not a color
                 where = f"{os.path.relpath(p, root)}:{i}"
                 for m in COLOR.finditer(line):
                     if re.search(r"href=[\"']$", line[:m.start()]):  # a link to an anchor, not a color
@@ -360,8 +365,10 @@ def check():
         open(os.path.join(d, "src", "b.tsx"), "w").write("import x from '#i18n'; const c = 'rgb(1, 2, 3)', s = {fontSize: 12};")
         open(os.path.join(d, "src", "c.css"), "w").write(".a{color:oklch(56.35% .24081 260.82);font:600 13px/1.4 serif}"
                                                        ".b{color:rgb(0 102 255);font-size:.875rem}\n<p class='text-[14px]'>")
+        open(os.path.join(d, "src", "d.ts"), "w").write("/* see #123 */\nconst k = '#00ff00'; // fixes #184\n<!-- #456 --> const u = 'https://x.y/#abc' // (#179)\n")
         code, said = _capture(main, fig, out, "app", True, os.path.join(d, "src"))
         assert code == 1, said
+        assert "d.ts:2  #00ff00" in said and not any(x in said for x in ("#123", "#184", "#456", "#179")), said
         assert "missing   --app-color-brand: oklch(0.5635 0.24081 260.82)" in said and "extra     --app-old: red" in said, said
         assert "different --app-text-body: design 0.875rem, CSS 0.9375rem" in said and "1 missing, 1 extra, 1 different" in said, said
         assert "--app-color-ink" not in said.split("variables in the design")[0], said
