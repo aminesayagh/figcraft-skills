@@ -8,12 +8,14 @@
 A story finds its drawing by the same short code on both sides:
 - in the design, a layer named exactly the code (C01); the outermost one is the drawing;
 - in Storybook, an element with data-testid="C01" (or data-code), or else a story whose name starts with the code.
+  The story's picture also holds the menus and tooltips open on the page (popover, role menu, listbox, tooltip, dialog),
+  when the story shows a single code; with several, give the menu the code too (data-testid="C01").
 The theme is a mode of the design's variables (Light, Dark) and a Storybook global (?globals=theme:dark).
 OUT_DIR gets one picture per variation and theme (drawing | story | differences) and index.html, most different first.
 Compared in order: blocks (position and size), then their colors, then pixels; differences thinner than
 3 pixels are how letters are drawn, never a fault. Needs figcraft-cli; Playwright via `uv run --with playwright`.
 """
-import collections, html, json, os, re, subprocess, sys, tempfile, time, urllib.request, zipfile
+import collections, html, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.request, zipfile
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 POS, SIZE, SIZE_PART = 3, 4, .06  # a block may move 3 px, and grow 4 px or 6 %, before it is a fault
@@ -73,6 +75,15 @@ SHOOT = r"""
 import json, re, sys, time
 from playwright.sync_api import sync_playwright
 url, stories, themes, glob, code, d = json.loads(sys.argv[1])
+# The box of every element with the code, and, when the story shows a single code, of every menu or tooltip open on the
+# page: the app often draws those outside the element (a portal), and they belong to its picture.
+BOX = '''([sel, alone]) => {
+  const els = [...document.querySelectorAll(sel)];
+  if (alone) els.push(...document.querySelectorAll('[popover]:popover-open, [role=menu], [role=listbox], [role=tooltip], [role=dialog]'));
+  const bs = els.filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect()).filter(b => b.width && b.height);
+  const x = Math.floor(Math.min(...bs.map(b => b.left))) + scrollX, y = Math.floor(Math.min(...bs.map(b => b.top))) + scrollY;
+  return {x, y, width: Math.ceil(Math.max(...bs.map(b => b.right))) + scrollX - x, height: Math.ceil(Math.max(...bs.map(b => b.bottom))) + scrollY - y};
+}'''
 seen, out = set(), []
 with sync_playwright() as p:
     page = p.chromium.launch(args=["--disable-lcd-text", "--font-render-hinting=none"]).new_page(  # gray letters, as FigCraft draws them
@@ -103,7 +114,7 @@ with sync_playwright() as p:
                     continue
                 seen.add(key)
                 f = f"{d}/{c}-{t}-story.png"
-                page.locator(sel).first.screenshot(path=f, animations="disabled", scale="css")
+                page.screenshot(path=f, animations="disabled", scale="css", full_page=True, clip=page.evaluate(BOX, [sel, len(targets) == 1]))
                 out.append({"code": c, "theme": t, "story": sid, "png": f})
 print(json.dumps(out))
 """
@@ -353,6 +364,18 @@ def check():
         h = open(os.path.join(d, "index.html")).read()
         assert h.index("C01 light") < h.index("C02 light") and "C09 (light)" in h and "C02 (dark)" in h
         assert Image.open(os.path.join(d, "C01-light.png")).width == 240 * 3 + 48
+        if not shutil.which("uv"):
+            print("(no uv: the story pictures are not checked) ", end="")
+        else:  # a card, and its menu drawn outside it (a portal), as a Storybook page; the second story shows two codes
+            open(os.path.join(d, "iframe.html"), "w").write(
+                "<!DOCTYPE html><body style='margin:0'><div id=storybook-root><div data-testid=C01 style='margin:20px;width:200px;height:60px;background:#ddd'></div></div>"
+                "<div role=menu style='position:absolute;left:150px;top:70px;width:120px;height:90px;background:#333'></div>"
+                "<script>if (location.search.includes('two')) document.querySelector('#storybook-root').insertAdjacentHTML('beforeend', "
+                "'<div data-code=C02 style=\"margin:20px;width:100px;height:30px;background:#ccc\"></div>')</script>")
+            shots = shoot("file://" + d, [("one", "One"), ("two", "Two")], ["light", "dark"], "theme", r"C\d{2,}", d)
+            size = {(s["code"], s["theme"]): Image.open(s["png"]).size for s in shots if "png" in s}
+            assert size[("C01", "light")] == (250, 140), size  # the card (20..220, 20..80) and its menu (150..270, 70..160)
+            assert size[("C02", "dark")] == (100, 30), size    # two codes on the page: the menu is no one's
     print("ok")
 
 

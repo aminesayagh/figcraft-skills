@@ -67,6 +67,7 @@ The CSS file of the variables comes from the design (user, 2026-12-25: the desig
 `python3 scripts/story_compare.py FILE http://127.0.0.1:PORT OUT_DIR --under "Board" --title "Story title"`
 
 - A story finds its drawing by the same short code (user, 2026-12-25): a layer named `C01` in the design (the outermost one), an element with `data-testid="C01"` in a story, or a story whose name starts with `C01`. Other codes: `--code REGEX`.
+- The story's picture also holds the menus and tooltips open on the page, even drawn outside the element (popover, `role=menu`, `listbox`, `tooltip`, `dialog`), when the story shows a single code; with several codes, give the menu the code too.
 - Serve a built Storybook (`storybook build`, then `python3 -m http.server` on a free port); stop the server by its pid afterwards. The theme is a variable mode of the design and a Storybook global (`--themes light,dark`, `--global theme`).
 - `OUT_DIR/index.html`: the variations with no drawing, the drawings with no story, then one picture per variation and theme (drawing | story | differences), the most different first. In the differences, yellow is tolerated (letters), red is a fault, and a red box is a block that moved, changed size, changed color, or is on one side only.
 - Look at the first pictures before reporting: a fault can be a fake picture or a fake text of the story, not the code.
