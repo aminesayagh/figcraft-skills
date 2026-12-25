@@ -91,10 +91,12 @@ def frames(path):
     """{page name: [(id, name, (x0, y0, x1, y1)) of each top-level layer]}, in page units."""
     nodes = json.loads(zipfile.ZipFile(path).read("document.json"))["nodes"]
     out = {}
-    for page in (n for n in nodes.values() if n["type"] == "page"):
+    for page in (n for n in nodes.values() if n.get("type") == "page"):  # layers inside an instance have no type
         out[page["name"]] = []
         for c in page.get("children", []):
             n = nodes[str(c)]
+            if "source" in n:  # an instance is saved with its position only: its name and size are its main's
+                n = {**nodes[str(n["source"])], **n}
             a, b, cc, d, e, f = n.get("transform", [1, 0, 0, 1, 0, 0])
             xs, ys = zip(*[(a * x + cc * y + e, b * x + d * y + f) for x in (0, n["width"]) for y in (0, n["height"])])
             out[page["name"]].append((c, n["name"], (min(xs), min(ys), max(xs), max(ys))))
@@ -261,6 +263,11 @@ def check():
         s = Headless(t)
         for name, y in (("Top", 0), ("Bottom", 3000)):  # a tall page: the picture must show the top only
             assert s.call("node.create", {"type": "frame", "name": name, "x": 0, "y": y, "width": 300, "height": 200})["ok"]
+        # an instance: the copies of its layers are saved without a type
+        inner = s.call("node.create", {"type": "frame", "name": "Chip", "x": 600, "y": 0, "width": 60, "height": 30})["result"]["id"]
+        s.call("node.create", {"type": "frame", "name": "Chip dot", "parent": inner, "x": 610, "y": 5, "width": 10, "height": 10})
+        main = s.call("component.create", {"ids": [inner]})["result"]["id"]
+        assert s.call("instance.create", {"component": main, "x": 600, "y": 3000})["ok"]
         assert s.tool("save_file", {"path": file})["ok"]
         s.close()
         open(change, "w").write('def go(call):\n'
