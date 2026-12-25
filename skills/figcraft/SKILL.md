@@ -38,6 +38,25 @@ Waiting, the user will decide later: one small scale of text sizes per screen.
 
 Technical facts that were checked go in section 3 without asking. They are not rules.
 
+### Look review, before giving a link
+
+`check.py` and `story_compare.py` find what can be measured. A fault in the look itself can still get through, so before giving the user a link to a design or a part:
+
+1. Export enlarged pictures (scale 2 or more) of what changed: the drawing, and its story when there is one.
+2. Go through each point of the **global list** below, then each point of the **project's list**, on those pictures. Fix what fails, or name it in the answer.
+3. The project's list is `Design rules.md`, in the project's folder of the notes vault (beside its `Index.md`, linked from it). It holds that project's own review points; there may be none yet.
+
+When the user corrects the look, propose a review point after the answer, as for a rule (section 2): one sentence, with the user's words and the date. If the user approves, ask whether it is **global** (every project) or **for this project**.
+
+- A global point goes in the list below, in general terms: this repository is public, so never a project's names.
+- A project point goes in that project's `Design rules.md` (created with the user's yes the first time, and linked from `Index.md`).
+- A point a script can measure goes in `check.py` instead, and leaves the list.
+
+Global list (validated by the user, 2026-12-25):
+
+- Two texts side by side sit on the same line: a time or a count beside a name is not a pixel higher or lower (rule 12).
+- A text does not run past the edge of the icon or the element above it that it lines up with.
+
 ## 3. Facts of this machine
 
 - FigCraft 0.19.0, in `~/.local/opt/figcraft`, with `figcraft` (window) and `figcraft-cli` in `~/.local/bin`. It is alpha software.
