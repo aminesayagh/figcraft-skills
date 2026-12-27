@@ -5,13 +5,14 @@ description: Report a FigCraft design to a developer in one zip file — tokens 
 
 # FigCraft developer handoff
 
-> **Demo version (2026-11-30).** Run on an invented file only, never on a real design. What is marked *proposed* was not validated by the user. The first time it is used, say so, and look at every file of the zip.
+> **Tested on a real design (2026-12-27):** 4 boards of a 31-board file, 31 tokens, 205 components, 5 images, 151 icons, 4 screens and 4 font files, in about 30 seconds. What is marked *proposed* was not validated by the user. The first time it is used on a project, say so, and look at every file of the zip.
 
 The script packs. Claude writes one file, the rules, and reads the result.
 
 ## 1. Gather
 
 - The user says **which screens** go in. Ask if they don't. Don't add a screen, a state or a size.
+- A name that several layers share (a board and a component often do) stops the script with the ids: pass the board's id, from `figcraft-cli info FILE`.
 - `python3 ~/.claude/skills/figcraft/scripts/live.py status FILE`: other unsaved changes than comments: ask the user to save (Ctrl+S), because the zip is made from the saved file. Open comments: say how many; they may be changes still to do.
 
 ## 2. Write the rules
