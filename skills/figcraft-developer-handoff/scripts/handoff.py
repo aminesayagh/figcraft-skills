@@ -67,9 +67,11 @@ def plain(s):
 def pick(rows, style):
     """The file of a style among (file, styles, variable) rows: the exact style, else a variable font (its italic for an italic)."""
     want, italic = plain(style), bool(re.search("italic|oblique", style, re.I))
-    for f, styles, var in rows:
-        if not var and want in [plain(x) for x in styles.split(",")]:
-            return f
+    # its own style name first: fontconfig gives Inter-Black.otf the styles "Black,Regular"
+    for names in (lambda st: st.split(",")[:1], lambda st: st.split(",")):
+        for f, styles, var in rows:
+            if not var and want in [plain(x) for x in names(styles)]:
+                return f
     for f, styles, var in rows:
         if var and bool(re.search("italic|oblique", styles + os.path.basename(f), re.I)) == italic:
             return f
@@ -109,6 +111,18 @@ def tokens(doc):
             else:
                 skipped.append(f"style {st['name']}: not one plain color")
     return out, skipped
+
+
+def saved_nodes(doc):
+    """The nodes of document.json. A layer inside an instance is saved as a mirror: only `source`, its main's
+    layer, and what it changes. The main's keys are merged under its own, as in figcraft's check.py."""
+    nodes = doc["nodes"]
+
+    def full(n):
+        if "source" in n and str(n["source"]) in nodes:
+            n = {**full(nodes[str(n["source"])]), **n}
+        return {**n, **n["kind"]} if isinstance(n.get("kind"), dict) else n  # kind: {type: instance, component}
+    return {k: full(n) for k, n in nodes.items()}
 
 
 def walk(nodes, i):
@@ -176,7 +190,7 @@ def main(path, out, parts, rules, prefix=tokens_css.PREFIX):
         sys.exit(f"{out} exists: give another name")
     src = zipfile.ZipFile(path)
     doc = json.loads(src.read("document.json"))
-    nodes, warn = doc["nodes"], []
+    nodes, warn = saved_nodes(doc), []
     roots = [find(nodes, p) for p in parts]
     g = gather(nodes, roots)
     toks, skipped = tokens(doc)
@@ -281,6 +295,12 @@ def check():
     rows = [("/a/X-Bold.ttf", "Bold,Gras", False), ("/a/X[wght].ttf", "Regular", True), ("/a/X-Italic[wght].ttf", "Italic", True)]
     assert pick(rows, "Bold") == "/a/X-Bold.ttf" and pick(rows, "Semi Bold") == "/a/X[wght].ttf"
     assert pick(rows, "Medium Italic") == "/a/X-Italic[wght].ttf" and pick(rows[:1], "Regular") is None
+    # fontconfig lists "Regular" as a second style of Black: Regular is the Regular file
+    assert pick([("/a/X-Black.otf", "Black,Regular", False), ("/a/X-Regular.otf", "Regular", False)], "Regular") == "/a/X-Regular.otf"
+    # a mirror (a layer inside an instance) has only its source and what it changes
+    mirrors = saved_nodes({"nodes": {"7": {"id": 7, "type": "component", "name": "Icon", "width": 4},
+                                     "8": {"id": 8, "mirror": True, "source": 7, "parent": 1, "kind": {"type": "instance", "component": 7}}}})
+    assert mirrors["8"]["name"] == "Icon" and mirrors["8"]["type"] == "instance" and mirrors["8"]["component"] == 7 and mirrors["8"]["parent"] == 1
     assert extension(b"\x89PNG\r\n") == "png"
     # the zip's CSS is the one tokens_css.py writes for the same file (no screen: no figcraft-cli needed)
     doc.update(name="Invented", nodes={})
