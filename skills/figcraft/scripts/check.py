@@ -6,7 +6,7 @@
 
 Each fault has its layer (a link), what is wrong and the measure; the most serious come first.
   overlap   frames of a page, or variants of a component set, on top of each other
-  group     a top-level frame that groups components or screens has a background: the page is their background
+  group     a top-level frame that groups (it starts with a title text, or holds a main component) has a background
   out       a layer goes out of its frame (hidden when the frame clips)
   cut       a text is cut without "…"
   baseline  texts of different sizes side by side in a horizontal auto layout, not aligned on their baseline
@@ -125,11 +125,13 @@ def overlaps(layers, only=None, what="frame"):
 
 
 def group_fill(n):
-    """A top-level frame that only groups (it holds a component or a set, or two frames that each have a fill) has no fill:
-    only a component or a screen has a background, the page is the background of a group. Agreed with the user, 2026-12-31."""
+    """A top-level frame that only groups has no fill: only a component or a screen has a background, the page is the
+    background of a group. A group starts with a text (its title), or holds a main component or a set at any depth
+    (instances not entered). Agreed with the user, 2026-12-31; fitted on one file: a screen that starts with a text is reported too."""
+    def mains(m):
+        return any(c["type"] in ("COMPONENT", "COMPONENT_SET") or c["type"] != "INSTANCE" and mains(c) for c in kids(m))
     k = kids(n)
-    grouping = any(c["type"] in ("COMPONENT", "COMPONENT_SET") for c in k) or sum(c["type"] == "FRAME" and top_paint(c)[1] for c in k) >= 2
-    if n["type"] == "FRAME" and grouping and top_paint(n)[1]:
+    if n["type"] == "FRAME" and top_paint(n)[1] and (k and k[0]["type"] == "TEXT" or mains(n)):
         return [fault(2, f"group {n['id']}", n, "groups components or screens and has a background: remove its fill, the page is their background", 0)]
     return []
 
@@ -594,14 +596,17 @@ def sample(path):
     row("Baseline row", 5200, "baseline")
     row("Badge row", 5600, "center", small_in_badge=True)
     row("Same size row", 6000, "center", small=14)
-    f = frame("Screens", 7000, w=700, h=300)  # a group with a background: two screens
+    f = frame("Screens", 7000, w=700, h=300, fill="#EEEEEE", layout="vertical")  # a group with a background: a title, then screens
+    text("Screens title", f, 0, 0, "Screens", fill={"$var": "ink"})
     for k in range(2):
-        frame(f"Screen {k}", 20 + 340 * k, 20, parent=f)
-    f = frame("Parts", 7800, w=300, h=200)  # a group with a background: a component
-    c("component.create", {"ids": [frame("Part", 20, 20, w=100, h=40, parent=f)]})
-    f = frame("Bare group", 8200, w=700, h=300, fill=None)  # no background: right
-    for k in range(2):
-        frame(f"Bare screen {k}", 20 + 340 * k, 20, parent=f)
+        frame(f"Screen {k}", 0, 0, w=300, h=100, parent=f)
+    f = frame("Parts", 7800, w=300, h=200)  # a group with a background: a component, deeper down
+    c("component.create", {"ids": [frame("Part", 20, 20, w=100, h=40, parent=frame("Parts row", 0, 0, w=200, h=80, parent=f, fill=None))]})
+    f = frame("Phone", 8200, w=300, h=600)  # a screen: a header and a list, each with a fill
+    frame("Phone header", 0, 0, w=300, h=60, parent=f)
+    frame("Phone list", 0, 60, w=300, h=500, parent=f)
+    f = frame("Bare group", 8600, w=700, h=300, fill=None, layout="vertical")  # no background: right
+    text("Bare title", f, 0, 0, "Bare", fill={"$var": "ink"})
     f = frame("Accepted", 4400, clip=False)
     ids["Bleed"] = c("node.create", {"type": "rectangle", "name": "Bleed", "parent": f, "x": -20, "y": 20, "width": 60, "height": 30, "props": {"fill": "#E0E0E0"}})["id"]
     assert s.tool("save_file", {"path": path})["ok"]
@@ -633,11 +638,15 @@ def check():
                          "3": {**t1, "id": 3, "bound": {"fontSize": "v", "fontFamily": "w"}}}}
         assert sorted((f["key"], f["id"]) for f in typed(doc, [1])) == [("typed 1 font Inter", 2), ("typed 1 text size 20", 2)]
         assert [k for k, f in faults.items() if k.startswith("long out ") and f["name"] == "Label"], sorted(faults)  # in the instance in Row
-        clean = {i("Bare group"), i("Row"), i("Out"), i("Clean"), i("Hello"), i("Ellipsis"), i("Baseline row"), i("Badge row"), i("Badge row badge"), i("Same size row")}
+        # a frame that starts with a text counts as a group (the rule's known edge case): the frames below test the other faults
+        assert not [k for k, f in faults.items() if f["id"] in (i("Bare group"), i("Phone"))], sorted(faults)
+        listed = len(faults) - 1  # the accepted one is skipped
+        faults = {k: f for k, f in faults.items() if not k.startswith("group ") or f["id"] in (i("Screens"), i("Parts"))}
+        clean = {i("Row"), i("Out"), i("Clean"), i("Hello"), i("Ellipsis"), i("Baseline row"), i("Badge row"), i("Badge row badge"), i("Same size row")}
         assert not [k for k, f in faults.items() if f["id"] in clean], [k for k, f in faults.items() if f["id"] in clean]
         assert f"accepted, skipped: `out {i('Bleed')}`: it bleeds on purpose" in text and f"Key `out {i('Bleed')}`" not in text, text
         lines = text.splitlines()
-        assert lines[0].startswith("1. serious") and f"{len(faults) - 1} faults" in lines, text
+        assert lines[0].startswith("1. serious") and f"{listed} faults" in lines, text
         assert f"[Badge]({live.url(file, i('Badge'))}) goes out of [Out]({live.url(file, i('Out'))}) by 50 px on the right, and is cut there" in text, text
     print("ok")
 
