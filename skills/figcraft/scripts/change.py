@@ -14,6 +14,8 @@ CHANGE is one of:
   its result (the id of a new layer, a size...);
   a .json list of {"command", "params"}, run in order (what the scripts of the other skills write).
 A failing command stops the change.
+A change may add no value typed by hand (typed.py: colors, text sizes, fonts, gaps, paddings, corners, effects): try lists
+them, and apply refuses. A real exception is written in the change file with its reason: TYPED_OK = {"layer name": "reason"}.
 apply refuses when the window has unsaved changes (comments aside), or when FILE or CHANGE changed
 since the try. When a command fails, it stops, saves nothing, and says how to go back.
 """
@@ -249,6 +251,27 @@ def pictures(before, after, out):
     return changed, sheets
 
 
+def typed_by_hand(change, before, after):
+    """The lines to print, and how many typed values the change adds without a reason."""
+    import typed
+    ok = {}
+    if change.endswith(".py"):
+        spec = importlib.util.spec_from_file_location("change", change)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        ok = getattr(module, "TYPED_OK", {})
+    bad, excused, missing = typed.added(typed.load(before), typed.load(after), ok)
+    say = lambda rows: [f"- {kind} {value} × {len(i)}{': ' + why if why else ''} (layers {', '.join(i[:4])}{'…' if len(i) > 4 else ''})" for kind, value, why, i in rows]
+    lines = []
+    if bad:
+        lines += ["TYPED BY HAND, apply will refuse: link each to a variable or a style. None fits: use the nearest, or ask the user before adding one"] + say(bad)
+    if excused:
+        lines += ["typed by hand with a reason (tell the user):"] + say(excused)
+    if missing:
+        lines += ["no variable or style in the file for: " + ", ".join(kind for kind, *_ in missing)]
+    return lines, sum(len(b[3]) for b in bad)
+
+
 def rehearse(change, file):
     change, file = os.path.abspath(change), os.path.abspath(os.path.expanduser(file))
     out = os.path.splitext(change)[0] + ".try"
@@ -270,12 +293,14 @@ def rehearse(change, file):
         s.close()
     changed, sheets = pictures(file, copy, out)
     moves = unasked(file, copy, named, lambda i: live.url(file, i))
-    json.dump({"file": file, "file_sha": sha(file), "change_sha": sha(change), "changed": changed, "unasked": moves},
+    lines, typed = typed_by_hand(change, file, copy)
+    json.dump({"typed": typed, "file": file, "file_sha": sha(file), "change_sha": sha(change), "changed": changed, "unasked": moves},
               open(f"{out}/state.json", "w"), indent=1)
     print(done, "commands on a copy. Changed:", ", ".join(f"{p} ({len(a)} areas)" for p, a in changed.items()) or "nothing")
     for p in sheets:
         print("picture (before | after):", p)
     say_unasked(moves)
+    print(*lines, sep="\n")
     import check  # here: check.py imports this file
     touched = [i for page, boxes in changed.items() for i, _, (x0, y0, x1, y1) in frames(copy).get(page, [])
                if any(x0 < r and l < x1 and y0 < b and t < y1 for l, t, r, b in boxes)]
@@ -305,6 +330,8 @@ def apply(change, file, raw=None, backups=live.BACKUPS):
         sys.exit(f"{file} changed since the try. Nothing was done: run the try again.")
     if sha(change) != state["change_sha"]:
         sys.exit(f"{change} changed since the try. Nothing was done: run the try again.")
+    if state.get("typed", 1):
+        sys.exit(f"{state.get('typed', 'unknown')} values typed by hand in this change (listed by the try). Nothing was done: link them, or give the reason in TYPED_OK.")
     raw = raw or live.connect(file)
     other = [c for c in live.unsaved(raw) if not live.is_comment(c)]
     if other:
