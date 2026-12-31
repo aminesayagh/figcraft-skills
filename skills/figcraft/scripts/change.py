@@ -5,8 +5,10 @@
                                     Writes CHANGE.try/changes-N.png (CHANGE without .py or .json): each changed area, before | after,
                                     lists the layers that moved or changed size without the change naming them,
                                     then lists the faults of the changed frames of the copy (check.py).
+                                    The changed frames are read from the two documents, and each is rendered alone, at full size.
+                                    A frame the change puts on top of another top-level frame comes first, and apply refuses it.
   change.py apply CHANGE FILE       run the same change in the open window: back up FILE, run, save,
-                                    check the result is the same picture as the try, print links to the changed frames
+                                    check the changed frames are the same picture as the try, print links to them
                                     and the same list of unasked moves.
 
 CHANGE is one of:
@@ -19,13 +21,14 @@ them, and apply refuses. A real exception is written in the change file with its
 apply refuses when the window has unsaved changes (comments aside), or when FILE or CHANGE changed
 since the try. When a command fails, it stops, saves nothing, and says how to go back.
 """
-import datetime, hashlib, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, zipfile
+import concurrent.futures, datetime, functools, hashlib, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, zipfile
 from contextlib import redirect_stdout
 from PIL import Image, ImageChops
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import live
 
+BIGGEST, PIXELS = 16000, 40_000_000  # under the 16384 px a side of a PNG export; a picture of 160 MB at most
 CELL, MARGIN, PIECE, SHEET = 32, 48, 1000, 3000  # pixels: grid of the diff, context around a change, tallest piece, tallest picture
 
 
@@ -116,7 +119,17 @@ def run(change, raw, named=None):
     return done[0], None
 
 
+@functools.lru_cache(maxsize=8)
+def _frames(path, mtime):
+    return frames_uncached(path)
+
+
 def frames(path):
+    """{page name: [(id, name, (x0, y0, x1, y1)) of each top-level layer]}, in page units; read once per version of the file."""
+    return _frames(os.path.abspath(path), os.path.getmtime(path))
+
+
+def frames_uncached(path):
     """{page name: [(id, name, (x0, y0, x1, y1)) of each top-level layer]}, in page units."""
     nodes = json.loads(zipfile.ZipFile(path).read("document.json"))["nodes"]
     out = {}
@@ -173,13 +186,40 @@ def unasked(before, after, named, link):
     return lines + follow
 
 
-def render(path, page, out):
-    """The page as a picture, and its top-left corner in page units (or None, None: nothing drawn)."""
-    subprocess.run(["figcraft-cli", "render", path, "-o", out, "--page", page, "--scale", "1"], capture_output=True)
-    boxes = [b for _, _, b in frames(path).get(page, [])]
-    if not os.path.exists(out) or not boxes:
-        return None, None
-    return Image.open(out).convert("RGBA"), (int(min(b[0] for b in boxes) // 1), int(min(b[1] for b in boxes) // 1))
+def touched(before, after):
+    """{page name: [ids of the top-level layers whose content differs between the two files]}, read from the documents.
+    An instance looks like its main: a change in the main touches the frames of its instances too."""
+    a, b = (json.loads(zipfile.ZipFile(p).read("document.json"))["nodes"] for p in (before, after))
+    nodes = {**a, **b}
+    changed = {k for k in nodes if a.get(k) != b.get(k) and nodes[k].get("type") != "page"}
+    while more := {k for k, n in nodes.items() if str(n.get("source")) in changed} - changed:
+        changed |= more
+    out = {}
+    for k in changed:
+        doc = b if k in b else a
+        while (p := doc[k].get("parent")) is not None and doc[str(p)].get("type") != "page":
+            k = str(p)
+        if p is not None and int(k) not in out.setdefault(doc[str(p)]["name"], []):
+            out[doc[str(p)]["name"]].append(int(k))
+    return {page: sorted(ids) for page, ids in out.items() if ids}
+
+
+def shot(path, page, i, out):
+    """The top-level layer I alone as a picture, the page units of its top-left corner, and its scale
+    (below 1 when the layer is wider or taller than the largest picture); (None, None, 1) when the file has no such layer.
+    A layer that can't be rendered stops with RuntimeError: never read as "nothing changed"."""
+    box = next((b for j, _, b in frames(path).get(page, []) if j == i), None)
+    if box is None:
+        return None, None, 1
+    w, h = box[2] - box[0], box[3] - box[1]
+    scale = min(1, BIGGEST / max(w, h, 1), (PIXELS / max(w * h, 1)) ** .5)  # a larger layer is drawn smaller
+    r = subprocess.run(["figcraft-cli", "export", path, "--page", page, "--node", str(i), "--scale", f"{scale:.6f}", "-o", out],
+                       capture_output=True, text=True)
+    if not os.path.exists(out):
+        raise RuntimeError(f"cannot render layer {i} on {page}: {(r.stderr or r.stdout).strip()[:200]}")
+    img = Image.open(out).convert("RGBA")
+    os.remove(out)
+    return img, (box[0], box[1]), min(scale, img.width / w if w else 1, img.height / h if h else 1)
 
 
 def areas(a, b):
@@ -205,33 +245,41 @@ def areas(a, b):
     return sorted(found, key=lambda r: (r[1], r[0]))
 
 
-def pictures(before, after, out):
-    """Compare every page of two files. Writes after-N.png and changes-N.png into OUT. Returns {page: [areas in page units]}."""
-    changed, rows = {}, []
+def pictures(before, after, out, where):
+    """Compare the touched top-level layers (WHERE: {page: [ids]}) of two files, each layer rendered alone.
+    Writes after-ID.png and changes-N.png into OUT. Returns ({page: [areas in page units]}, the pictures)."""
+    changed, rows, small = {}, [], []
     with tempfile.TemporaryDirectory() as tmp:
-        for k, page in enumerate(sorted(set(frames(before)) | set(frames(after)))):
-            a, oa = render(before, page, f"{tmp}/b.png")
-            b, ob = render(after, page, f"{tmp}/a.png")
-            if b:
-                b.save(f"{out}/after-{k}.png")
-            if not a and not b:
-                continue
-            # the two renders start at the top-left of their content: put both on one canvas in page units
-            corners = [o for o in (oa, ob) if o]
-            x0, y0 = min(o[0] for o in corners), min(o[1] for o in corners)
-            x1 = max(o[0] + i.width for o, i in ((oa, a), (ob, b)) if i)
-            y1 = max(o[1] + i.height for o, i in ((oa, a), (ob, b)) if i)
-            ca, cb = (Image.new("RGBA", (x1 - x0, y1 - y0)) for _ in "ab")
-            for canvas, o, i in ((ca, oa, a), (cb, ob, b)):
-                if i:
-                    canvas.paste(i, (o[0] - x0, o[1] - y0))
-            found = areas(ca, cb)
-            if found:
-                changed[page] = [(l + x0, t + y0, r + x0, btm + y0) for l, t, r, btm in found]
-            for l, t, r, btm in found:
-                for top in range(t, btm, PIECE):  # a tall area is cut into pieces that stay readable
-                    box = (l, top, r, min(top + PIECE, btm))
-                    rows.append((ca.crop(box), cb.crop(box)))
+        jobs = [(page, i) for page, ids in sorted(where.items()) for i in ids]
+        both = lambda job: (shot(before, *job, f"{tmp}/b{job[1]}.png"), shot(after, *job, f"{tmp}/a{job[1]}.png"))
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:  # each export reads the whole file: 4 at a time, 4 in memory
+            for k in range(0, len(jobs), 4):
+                for (page, i), ((a, oa, sa), (b, ob, sb)) in zip(jobs[k:k + 4], pool.map(both, jobs[k:k + 4])):
+                    if b:
+                        b.save(f"{out}/after-{i}.png")
+                    if not a and not b:
+                        continue
+                    if min(sa, sb) < 1:
+                        small.append(f"{page} {i} (at {min(sa, sb):.2f})")
+                    # both on one canvas, at the smaller scale, its corner at the top-left of the two
+                    s = min(sa, sb)
+                    fit = lambda img, sc: img if sc == s else img.resize((max(1, round(img.width * s / sc)), max(1, round(img.height * s / sc))))
+                    a, b = (fit(img, sc) if img else None for img, sc in ((a, sa), (b, sb)))
+                    corners = [o for o in (oa, ob) if o]
+                    x0, y0 = min(o[0] for o in corners), min(o[1] for o in corners)
+                    at = lambda o: (round((o[0] - x0) * s), round((o[1] - y0) * s))
+                    w = max(at(o)[0] + img.width for o, img in ((oa, a), (ob, b)) if img)
+                    h = max(at(o)[1] + img.height for o, img in ((oa, a), (ob, b)) if img)
+                    ca, cb = (Image.new("RGBA", (w, h)) for _ in "ab")
+                    for canvas, o, img in ((ca, oa, a), (cb, ob, b)):
+                        if img:
+                            canvas.paste(img, at(o))
+                    found = areas(ca, cb)
+                    changed.setdefault(page, []).extend((l / s + x0, t / s + y0, r / s + x0, btm / s + y0) for l, t, r, btm in found)
+                    for l, t, r, btm in found:
+                        for top in range(t, btm, PIECE):  # a tall area is cut into pieces that stay readable
+                            box = (l, top, r, min(top + PIECE, btm))
+                            rows.append((ca.crop(box), cb.crop(box)))
     sheets, sheet = [], []
     for row in rows + [None]:
         if row is None or sheet and sum(r[0].height + 24 for r in sheet) + row[0].height > SHEET:
@@ -248,7 +296,28 @@ def pictures(before, after, out):
             sheet = []
         if row:
             sheet.append(row)
+    if small:
+        print("compared smaller than full size (too large for one picture), small differences may not show:", ", ".join(small))
     return changed, sheets
+
+
+def new_overlaps(before, after, where, link):
+    """Lines, in words, of the visible top-level layers on top of each other in AFTER and not in BEFORE, one of them touched."""
+    def pairs(path):
+        nodes = json.loads(zipfile.ZipFile(path).read("document.json"))["nodes"]
+        out = {}
+        for page, layers in frames(path).items():
+            shown = [(i, n, b) for i, n, b in layers if nodes[str(i)].get("visible") is not False]
+            for k, (i, ni, (ax0, ay0, ax1, ay1)) in enumerate(shown):
+                for j, nj, (bx0, by0, bx1, by1) in shown[k + 1:]:
+                    w, h = min(ax1, bx1) - max(ax0, bx0), min(ay1, by1) - max(ay0, by0)
+                    if w > 1 and h > 1:  # check.TOL
+                        out[(page, *sorted((i, j)))] = (ni, nj, i, j, w, h)
+        return out
+    was, ids = pairs(before), {i for v in where.values() for i in v}
+    return [f"[{ni}]({link(i)}) is on top of [{nj}]({link(j)}) by {w:g} × {h:g}, on {page}"
+            for (page, *_), (ni, nj, i, j, w, h) in sorted(pairs(after).items())
+            if (page, *sorted((i, j))) not in was and (i in ids or j in ids)]
 
 
 def typed_by_hand(change, before, after):
@@ -291,22 +360,31 @@ def rehearse(change, file):
             sys.exit(f"cannot save the copy: {r['error']}")
     finally:
         s.close()
-    changed, sheets = pictures(file, copy, out)
+    where = touched(file, copy)
+    changed, sheets = pictures(file, copy, out, where)
     moves = unasked(file, copy, named, lambda i: live.url(file, i))
     lines, typed = typed_by_hand(change, file, copy)
-    json.dump({"typed": typed, "file": file, "file_sha": sha(file), "change_sha": sha(change), "changed": changed, "unasked": moves},
-              open(f"{out}/state.json", "w"), indent=1)
-    print(done, "commands on a copy. Changed:", ", ".join(f"{p} ({len(a)} areas)" for p, a in changed.items()) or "nothing")
+    covers = new_overlaps(file, copy, where, lambda i: live.url(file, i))
+    json.dump({"typed": typed, "file": file, "file_sha": sha(file), "change_sha": sha(change), "changed": changed, "touched": where,
+               "overlaps": covers, "unasked": moves}, open(f"{out}/state.json", "w"), indent=1)
+    if covers:
+        print("NEW OVERLAP, apply will refuse: the change puts a frame on top of another. Make room first (Kit.make_room):")
+        for line in covers:
+            print("-", line)
+    print(done, "commands on a copy. Changed:", ", ".join(f"{p} ({len(ids)} frames, {len(changed.get(p, []))} areas that look different)"
+                                                          for p, ids in where.items()) or "nothing")
     for p in sheets:
         print("picture (before | after):", p)
     say_unasked(moves)
     print(*lines, sep="\n")
-    import check  # here: check.py imports this file
-    touched = [i for page, boxes in changed.items() for i, _, (x0, y0, x1, y1) in frames(copy).get(page, [])
-               if any(x0 < r and l < x1 and y0 < b and t < y1 for l, t, r, b in boxes)]
-    if touched:  # the links open the user's file: a layer the change adds is there only after apply
+    # here: check.py imports this file. By its path: a change file may have put another copy of the skill first on sys.path
+    spec = importlib.util.spec_from_file_location("check", os.path.join(os.path.dirname(os.path.abspath(__file__)), "check.py"))
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    touched_ids = [i for page, ids in where.items() for i in ids if any(j == i for j, _, _ in frames(copy).get(page, []))]
+    if touched_ids:  # the links open the user's file: a layer the change adds is there only after apply
         print("checks of the changed frames (on the copy):")
-        print(check.report(copy, touched, link=file))
+        print(check.report(copy, touched_ids, link=file))
     return changed, sheets
 
 
@@ -330,6 +408,8 @@ def apply(change, file, raw=None, backups=live.BACKUPS):
         sys.exit(f"{file} changed since the try. Nothing was done: run the try again.")
     if sha(change) != state["change_sha"]:
         sys.exit(f"{change} changed since the try. Nothing was done: run the try again.")
+    if state.get("overlaps"):
+        sys.exit(f"{len(state['overlaps'])} new overlaps in this change (listed by the try). Nothing was done: make room, then try again.")
     if state.get("typed", 1):
         sys.exit(f"{state.get('typed', 'unknown')} values typed by hand in this change (listed by the try). Nothing was done: link them, or give the reason in TYPED_OK.")
     raw = raw or live.connect(file)
@@ -352,16 +432,16 @@ def apply(change, file, raw=None, backups=live.BACKUPS):
     print(done, "commands done, saved")
     differ = []
     with tempfile.TemporaryDirectory() as tmp:
-        for k, page in enumerate(sorted(frames(file))):
-            now, _ = render(file, page, f"{tmp}/p.png")
-            was = f"{out}/after-{k}.png"
-            was = Image.open(was).convert("RGBA") if os.path.exists(was) else None
-            if (now is None) != (was is None) or now and (now.size != was.size or ImageChops.difference(now, was).getbbox(alpha_only=False)):
-                differ.append(page)
-    for page, boxes in state["changed"].items():
-        for i, name, (x0, y0, x1, y1) in frames(file).get(page, []):
-            if any(x0 < r and l < x1 and y0 < b and t < y1 for l, t, r, b in boxes):
-                print(f"[{name}]({live.url(file, i)})")
+        for page, ids in state.get("touched", {}).items():
+            for i in ids:
+                now, _, _ = shot(file, page, i, f"{tmp}/p.png")
+                was = f"{out}/after-{i}.png"
+                was = Image.open(was).convert("RGBA") if os.path.exists(was) else None
+                if (now is None) != (was is None) or now and (now.size != was.size or ImageChops.difference(now, was).getbbox(alpha_only=False)):
+                    differ.append(f"{page} {i}")
+                names = {j: n for j, n, _ in frames(file).get(page, [])}
+                if i in names:
+                    print(f"[{names[i]}]({live.url(file, i)})")
     say_unasked(state.get("unasked"))
     if differ:
         sys.exit(f"saved, but NOT the same picture as the try on: {', '.join(differ)}. Look before going on; backup: {backup}")
@@ -505,6 +585,69 @@ def check():
         s.close()
         assert err is None and log["saved"] and sha(file) != before, (printed, err)
         assert "same picture as the try" in printed and f"[Top]({live.url(file, 2)})" in printed and "Bottom" not in printed, printed
+        # a change file that puts another folder first on sys.path: the try still runs the check.py beside it
+        os.makedirs(f"{t}/other")
+        open(f"{t}/other/check.py", "w").write("def report(*a, **k):\n    return 'OTHER CHECK'\n")
+        open(f"{t}/pathy.py", "w").write(f"import sys\nsys.path.insert(0, {t + '/other'!r})\n" + open(change).read())
+        sys.modules.pop("check", None)  # as in a new process: no check loaded yet
+        printed, err = quiet(rehearse, f"{t}/pathy.py", file)
+        sys.path.remove(f"{t}/other")
+        assert err is None and "OTHER CHECK" not in printed and printed.rstrip().endswith("no fault"), (printed, err)
+
+        # a page wider than the largest picture (16384 px): the change and its overlap are found where they are
+        wide = f"{t}/wide.figcraft"
+        s = Headless(t)
+        ids = {n: s.call("node.create", {"type": "frame", "name": n, "x": x, "y": 0, "width": 300, "height": 200})["result"]["id"]
+               for n, x in (("Left", 0), ("Far", 30000), ("Next", 30400))}
+        assert s.tool("save_file", {"path": wide})["ok"]
+        s.close()
+        grow = f"{t}/grow.py"
+        open(grow, "w").write(f'def go(call):\n    call("node.set", {{"ids": [{ids["Far"]}], "props": {{"width": 600}}}})\n')
+        printed, err = quiet(rehearse, grow, wide)
+        state = json.load(open(f"{t}/grow.try/state.json"))
+        assert err is None and printed.startswith("NEW OVERLAP") and "[Far](" in printed.splitlines()[1] and "[Next](" in printed.splitlines()[1], printed
+        assert state["touched"] == {"Page 1": [ids["Far"]]} and len(state["overlaps"]) == 1, state
+        assert all(29900 < l and r < 30800 for l, _, r, _ in state["changed"]["Page 1"]), state["changed"]
+        assert "is on top of the frame [Next](" in printed, "check.py runs on the changed frame"
+        s, raw, log = window(file=wide)
+        printed, err = quiet(apply, grow, wide, raw, f"{t}/backups-wide")
+        s.close()
+        assert err and "1 new overlaps" in err and log["n"] == 0 and not log["saved"], (printed, err)
+        roomy = f"{t}/roomy.py"
+        open(roomy, "w").write("from kit import Kit\n"
+                               "def go(call):\n"
+                               f"    k = Kit(call)\n    w = k.get({ids['Far']})['width']\n"
+                               f"    call('node.set', {{'ids': [{ids['Far']}], 'props': {{'width': 600}}}})\n"
+                               f"    assert k.make_room({ids['Far']}, w) == [{ids['Next']}]\n")
+        printed, err = quiet(rehearse, roomy, wide)
+        assert err is None and "NEW OVERLAP" not in printed and not json.load(open(f"{t}/roomy.try/state.json"))["overlaps"], (printed, err)
+        assert layers(f"{t}/roomy.try/copy.figcraft")[ids["Next"]][2][0] == 30700, "Next moved right by the growth"
+        s = Headless(t)
+        col = {n: s.call("node.create", {"type": "frame", "name": n, "x": x, "y": y, "width": 300, "height": 200})["result"]["id"]
+               for n, x, y in (("Top", 0, 0), ("Under", 0, 300), ("Aside", 1000, 300))}
+        assert s.tool("save_file", {"path": f"{t}/column.figcraft"})["ok"]
+        s.close()
+        open(f"{t}/taller.py", "w").write("from kit import Kit\n"
+                                          "def go(call):\n"
+                                          f"    k = Kit(call)\n    b = k.get({col['Top']})\n"
+                                          f"    call('node.set', {{'ids': [{col['Top']}], 'props': {{'height': 400}}}})\n"
+                                          f"    assert k.make_room({col['Top']}, b['width'], b['height']) == [{col['Under']}]\n")
+        printed, err = quiet(rehearse, f"{t}/taller.py", f"{t}/column.figcraft")
+        assert err is None and "NEW OVERLAP" not in printed, (printed, err)
+        moved = layers(f"{t}/taller.try/copy.figcraft")
+        assert moved[col["Under"]][2][:2] == (0, 500) and moved[col["Aside"]][2][:2] == (1000, 300), "Under moved down, Aside stayed"
+        # a frame taller than the largest picture: drawn smaller, its change still found, and said so
+        s = Headless(t)
+        tall = s.call("node.create", {"type": "frame", "name": "Tall", "x": 0, "y": 0, "width": 400, "height": 20000})["result"]["id"]
+        assert s.tool("save_file", {"path": f"{t}/tall.figcraft"})["ok"]
+        s.close()
+        open(f"{t}/low.py", "w").write('def go(call):\n'
+                                       f'    i = call("node.create", {{"type": "rectangle", "name": "Low", "parent": {tall}, "x": 50, "y": 19000, "width": 200, "height": 200}})["id"]\n'
+                                       '    call("node.set", {"ids": [i], "fill": "#ff0000"})\n')
+        printed, err = quiet(rehearse, f"{t}/low.py", f"{t}/tall.figcraft")
+        found = json.load(open(f"{t}/low.try/state.json"))["changed"]
+        assert err is None and "compared smaller than full size" in printed and "1 areas that look different" in printed, (printed, err)
+        assert any(18500 < top < 19300 for _, top, _, _ in found["Page 1"]), found
     print("ok")
 
 

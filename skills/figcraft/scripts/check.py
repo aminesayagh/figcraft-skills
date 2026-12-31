@@ -6,6 +6,7 @@
 
 Each fault has its layer (a link), what is wrong and the measure; the most serious come first.
   overlap   frames of a page, or variants of a component set, on top of each other
+  group     a top-level frame that groups (it starts with a title text, or holds a main component) has a background
   out       a layer goes out of its frame (hidden when the frame clips)
   cut       a text is cut without "…"
   baseline  texts of different sizes side by side in a horizontal auto layout, not aligned on their baseline
@@ -121,6 +122,18 @@ def overlaps(layers, only=None, what="frame"):
             a, b = sorted((a, b), key=lambda n: n["id"])
             found.append(fault(1, f"overlap {a['id']} {b['id']}", a, f"is on top of the {what} {{}} by {w:g} × {h:g} px", w * h, b))
     return found
+
+
+def group_fill(n):
+    """A top-level frame that only groups has no fill: only a component or a screen has a background, the page is the
+    background of a group. A group starts with a text (its title), or holds a main component or a set at any depth
+    (instances not entered). Agreed with the user, 2026-12-31; fitted on one file: a screen that starts with a text is reported too."""
+    def mains(m):
+        return any(c["type"] in ("COMPONENT", "COMPONENT_SET") or c["type"] != "INSTANCE" and mains(c) for c in kids(m))
+    k = kids(n)
+    if n["type"] == "FRAME" and top_paint(n)[1] and (k and k[0]["type"] == "TEXT" or mains(n)):
+        return [fault(2, f"group {n['id']}", n, "groups components or screens and has a background: remove its fill, the page is their background", 0)]
+    return []
 
 
 def spaces(s):
@@ -310,6 +323,9 @@ def contrasts(tree, page_bg):
             for c in n.get("children", []):
                 flat(c, opacity, n["id"] if n["type"] == "COMPONENT" else comp, off)
     flat(tree, 1, None, False)
+    # the layers that can be a background, read once: a text or an icon is never one, nor a layer without a fill
+    backs = [(k, box(m), *top_paint(m), mo, mc, m) for k, (m, mo, mc, _) in enumerate(order)
+             if m["type"] not in ("TEXT", "VECTOR", "LINE") and top_paint(m)[1]]
     for k, (n, opacity, comp, off) in enumerate(order):
         x0, y0, x1, y1 = box(n)
         if off:
@@ -325,12 +341,10 @@ def contrasts(tree, page_bg):
         if not fg:
             continue
         cx, cy, bg, under = (x0 + x1) / 2, (y0 + y1) / 2, None if comp else page_bg, None
-        for m, mo, mc, _ in order[:k]:  # painted before it, bottom to top
-            a0, b0, a1, b1 = box(m)
-            paint, has = top_paint(m)
-            if comp and comp not in (m["id"], mc):
-                continue
-            if m["type"] in ("TEXT", "VECTOR", "LINE") or not has or not (a0 <= cx <= a1 and b0 <= cy <= b1):
+        for j, (a0, b0, a1, b1), paint, _, mo, mc, m in backs:  # painted before it, bottom to top
+            if j >= k:
+                break
+            if not (a0 <= cx <= a1 and b0 <= cy <= b1) or comp and comp not in (m["id"], mc):
                 continue
             if paint is None:  # an image or a gradient: unknown, until an opaque layer covers it
                 bg, under = None, m
@@ -464,6 +478,8 @@ def run(file, names=()):
                     found += overlaps([n for n in c("node.get", {"id": parent}).get("children", []) if n.get("visible") is not False], ids)
             base = {}
             for t in trees:
+                if nodes[str(t["id"])]["parent"] is not None and nodes[str(nodes[str(t["id"])]["parent"])].get("type") in ("page", "section"):
+                    found += group_fill(t)
                 for n, _ in walk(t):
                     found += spaces(n) if n["type"] == "COMPONENT_SET" else overlaps(kids(n)) if n["type"] == "SECTION" else []
                 found += outs(t) + baselines(t)
@@ -531,8 +547,9 @@ def sample(path):
         assert r["ok"], (command, params, r["error"])
         return r["result"]
 
-    def frame(name, x, y=0, w=300, h=200, **props):
-        ids[name] = c("node.create", {"type": "frame", "name": name, "x": x, "y": y, "width": w, "height": h, "props": {"fill": "#FAFAFA", **props}})["id"]
+    def frame(name, x, y=0, w=300, h=200, parent=None, **props):
+        at = {"parent": parent} if parent else {}
+        ids[name] = c("node.create", {"type": "frame", "name": name, "x": x, "y": y, "width": w, "height": h, **at, "props": {"fill": "#FAFAFA", **props}})["id"]
         return ids[name]
 
     def text(name, parent, x, y, words, **props):
@@ -580,6 +597,17 @@ def sample(path):
     row("Baseline row", 5200, "baseline")
     row("Badge row", 5600, "center", small_in_badge=True)
     row("Same size row", 6000, "center", small=14)
+    f = frame("Screens", 7000, w=700, h=300, fill="#EEEEEE", layout="vertical")  # a group with a background: a title, then screens
+    text("Screens title", f, 0, 0, "Screens", fill={"$var": "ink"})
+    for k in range(2):
+        frame(f"Screen {k}", 0, 0, w=300, h=100, parent=f)
+    f = frame("Parts", 7800, w=300, h=200)  # a group with a background: a component, deeper down
+    c("component.create", {"ids": [frame("Part", 20, 20, w=100, h=40, parent=frame("Parts row", 0, 0, w=200, h=80, parent=f, fill=None))]})
+    f = frame("Phone", 8200, w=300, h=600)  # a screen: a header and a list, each with a fill
+    frame("Phone header", 0, 0, w=300, h=60, parent=f)
+    frame("Phone list", 0, 60, w=300, h=500, parent=f)
+    f = frame("Bare group", 8600, w=700, h=300, fill=None, layout="vertical")  # no background: right
+    text("Bare title", f, 0, 0, "Bare", fill={"$var": "ink"})
     f = frame("Accepted", 4400, clip=False)
     ids["Bleed"] = c("node.create", {"type": "rectangle", "name": "Bleed", "parent": f, "x": -20, "y": 20, "width": 60, "height": 30, "props": {"fill": "#E0E0E0"}})["id"]
     assert s.tool("save_file", {"path": path})["ok"]
@@ -600,7 +628,7 @@ def check():
         i = ids.get
         want = [f"overlap {i('Over A')} {i('Over B')}", f"overlap {i('Small')} {i('Large')}", f"space {i('Tags')}",
                 f"out {i('Badge')}", f"cut {i('Cut text')}", f"contrast {i('Dim in dark')} Dark", f"contrast {i('Pale icon')}",
-                f"long {i('Chip')} out Label", f"baseline {i('Crooked row')}"]
+                f"long {i('Chip')} out Label", f"baseline {i('Crooked row')}", f"group {i('Screens')}", f"group {i('Parts')}"]
         assert f"baseline {i('Landing row')}" not in faults, sorted(faults)
         for key in want:
             assert key in faults, (key, sorted(faults))
@@ -611,11 +639,15 @@ def check():
                          "3": {**t1, "id": 3, "bound": {"fontSize": "v", "fontFamily": "w"}}}}
         assert sorted((f["key"], f["id"]) for f in typed(doc, [1])) == [("typed 1 font Inter", 2), ("typed 1 text size 20", 2)]
         assert [k for k, f in faults.items() if k.startswith("long out ") and f["name"] == "Label"], sorted(faults)  # in the instance in Row
-        clean = {i("Clean"), i("Hello"), i("Ellipsis"), i("Baseline row"), i("Badge row"), i("Badge row badge"), i("Same size row")}
+        # a frame that starts with a text counts as a group (the rule's known edge case): the frames below test the other faults
+        assert not [k for k, f in faults.items() if f["id"] in (i("Bare group"), i("Phone"))], sorted(faults)
+        listed = len(faults) - 1  # the accepted one is skipped
+        faults = {k: f for k, f in faults.items() if not k.startswith("group ") or f["id"] in (i("Screens"), i("Parts"))}
+        clean = {i("Row"), i("Out"), i("Clean"), i("Hello"), i("Ellipsis"), i("Baseline row"), i("Badge row"), i("Badge row badge"), i("Same size row")}
         assert not [k for k, f in faults.items() if f["id"] in clean], [k for k, f in faults.items() if f["id"] in clean]
         assert f"accepted, skipped: `out {i('Bleed')}`: it bleeds on purpose" in text and f"Key `out {i('Bleed')}`" not in text, text
         lines = text.splitlines()
-        assert lines[0].startswith("1. serious") and f"{len(faults) - 1} faults" in lines, text
+        assert lines[0].startswith("1. serious") and f"{listed} faults" in lines, text
         assert f"[Badge]({live.url(file, i('Badge'))}) goes out of [Out]({live.url(file, i('Out'))}) by 50 px on the right, and is cut there" in text, text
     print("ok")
 
