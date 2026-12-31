@@ -129,6 +129,42 @@ def frames(path):
     return _frames(os.path.abspath(path), os.path.getmtime(path))
 
 
+@functools.lru_cache(maxsize=8)
+def _parts(path, mtime):
+    nodes = json.loads(zipfile.ZipFile(path).read("document.json"))["nodes"]
+    full = lambda n: {**nodes[str(n["source"])], **n} if "source" in n else n
+    matrix = lambda n: n.get("transform", [1, 0, 0, 1, 0, 0])
+    out = {}
+    for page in (n for n in nodes.values() if n.get("type") == "page"):
+        for top in page.get("children", []):
+            pa, pb, pc, pd, pe, pf = matrix(full(nodes[str(top)]))
+            out[top] = []
+            for c in full(nodes[str(top)]).get("children", []):
+                n = full(nodes[str(c)])
+                a, b, cc, d, e, f = matrix(n)
+                # the child's corners in its parent, then in the page
+                pts = [(a * x + cc * y + e, b * x + d * y + f) for x in (0, n.get("width", 0)) for y in (0, n.get("height", 0))]
+                pts = [(pa * x + pc * y + pe, pb * x + pd * y + pf) for x, y in pts]
+                xs, ys = zip(*pts)
+                out[top].append((c, n.get("name", ""), (min(xs), min(ys), max(xs), max(ys))))
+    return out
+
+
+def box_of(path, page, i):
+    """The box in page units of I: a top-level layer of PAGE, or a direct child of one (None: not there)."""
+    tops = frames(path).get(page, [])
+    found = next((b for j, _, b in tops if j == i), None)
+    if found is None:
+        parts = _parts(os.path.abspath(path), os.path.getmtime(path))
+        found = next((b for t, _, _ in tops for j, _, b in parts.get(t, []) if j == i), None)
+    return found
+
+
+def too_large(box):
+    w, h = box[2] - box[0], box[3] - box[1]
+    return max(w, h) > BIGGEST or w * h > PIXELS
+
+
 def frames_uncached(path):
     """{page name: [(id, name, (x0, y0, x1, y1)) of each top-level layer]}, in page units."""
     nodes = json.loads(zipfile.ZipFile(path).read("document.json"))["nodes"]
@@ -186,29 +222,43 @@ def unasked(before, after, named, link):
     return lines + follow
 
 
-def touched(before, after):
-    """{page name: [ids of the top-level layers whose content differs between the two files]}, read from the documents.
+def changes(before, after):
+    """({page name: [ids of the top-level layers whose content differs]}, {top-level id: its direct children that differ,
+    or None when the layer itself differs}), read from the documents.
     An instance looks like its main: a change in the main touches the frames of its instances too."""
     a, b = (json.loads(zipfile.ZipFile(p).read("document.json"))["nodes"] for p in (before, after))
     nodes = {**a, **b}
     changed = {k for k in nodes if a.get(k) != b.get(k) and nodes[k].get("type") != "page"}
     while more := {k for k, n in nodes.items() if str(n.get("source")) in changed} - changed:
         changed |= more
-    out = {}
+    out, inner = {}, {}
     for k in changed:
-        doc = b if k in b else a
+        doc, child = b if k in b else a, None
         while (p := doc[k].get("parent")) is not None and doc[str(p)].get("type") != "page":
-            k = str(p)
-        if p is not None and int(k) not in out.setdefault(doc[str(p)]["name"], []):
+            k, child = str(p), k
+        if p is None:
+            continue
+        if int(k) not in out.setdefault(doc[str(p)]["name"], []):
             out[doc[str(p)]["name"]].append(int(k))
-    return {page: sorted(ids) for page, ids in out.items() if ids}
+        mine = lambda d: {f: v for f, v in d.get(k, {}).items() if f != "children"}
+        if child is None and (k not in a or k not in b or mine(a) != mine(b)
+                              or set(a[k].get("children", [])) == set(b[k].get("children", []))):  # itself, or only an order of children
+            inner[int(k)] = None
+        elif inner.get(int(k), set()) is not None and child is not None:
+            inner.setdefault(int(k), set()).add(int(child))
+    return {page: sorted(ids) for page, ids in out.items() if ids}, inner
+
+
+def touched(before, after):
+    """{page name: [ids of the top-level layers whose content differs between the two files]}."""
+    return changes(before, after)[0]
 
 
 def shot(path, page, i, out):
-    """The top-level layer I alone as a picture, the page units of its top-left corner, and its scale
+    """The layer I (top-level, or a direct child of one) alone as a picture, the page units of its top-left corner, and its scale
     (below 1 when the layer is wider or taller than the largest picture); (None, None, 1) when the file has no such layer.
     A layer that can't be rendered stops with RuntimeError: never read as "nothing changed"."""
-    box = next((b for j, _, b in frames(path).get(page, []) if j == i), None)
+    box = box_of(path, page, i)
     if box is None:
         return None, None, 1
     w, h = box[2] - box[0], box[3] - box[1]
@@ -245,8 +295,20 @@ def areas(a, b):
     return sorted(found, key=lambda r: (r[1], r[0]))
 
 
+def compared(before, after, where, inner):
+    """{page: [ids to render]}: each touched top-level layer, or, for one too large for a picture whose own properties
+    didn't change, its direct children that differ, each at full size."""
+    out = {}
+    for page, ids in where.items():
+        for i in ids:
+            boxes = [b for b in (box_of(before, page, i), box_of(after, page, i)) if b]
+            parts = inner.get(i)
+            out.setdefault(page, []).extend(sorted(parts) if parts and any(too_large(b) for b in boxes) else [i])
+    return out
+
+
 def pictures(before, after, out, where):
-    """Compare the touched top-level layers (WHERE: {page: [ids]}) of two files, each layer rendered alone.
+    """Compare the layers of WHERE ({page: [ids]}) in two files, each layer rendered alone.
     Writes after-ID.png and changes-N.png into OUT. Returns ({page: [areas in page units]}, the pictures)."""
     changed, rows, small = {}, [], []
     with tempfile.TemporaryDirectory() as tmp:
@@ -360,12 +422,13 @@ def rehearse(change, file):
             sys.exit(f"cannot save the copy: {r['error']}")
     finally:
         s.close()
-    where = touched(file, copy)
-    changed, sheets = pictures(file, copy, out, where)
+    where, inner = changes(file, copy)
+    parts = compared(file, copy, where, inner)
+    changed, sheets = pictures(file, copy, out, parts)
     moves = unasked(file, copy, named, lambda i: live.url(file, i))
     lines, typed = typed_by_hand(change, file, copy)
     covers = new_overlaps(file, copy, where, lambda i: live.url(file, i))
-    json.dump({"typed": typed, "file": file, "file_sha": sha(file), "change_sha": sha(change), "changed": changed, "touched": where,
+    json.dump({"typed": typed, "file": file, "file_sha": sha(file), "change_sha": sha(change), "changed": changed, "touched": where, "compared": parts,
                "overlaps": covers, "unasked": moves}, open(f"{out}/state.json", "w"), indent=1)
     if covers:
         print("NEW OVERLAP, apply will refuse: the change puts a frame on top of another. Make room first (Kit.make_room):")
@@ -432,14 +495,16 @@ def apply(change, file, raw=None, backups=live.BACKUPS):
     print(done, "commands done, saved")
     differ = []
     with tempfile.TemporaryDirectory() as tmp:
-        for page, ids in state.get("touched", {}).items():
+        for page, ids in state.get("compared", {}).items():
             for i in ids:
                 now, _, _ = shot(file, page, i, f"{tmp}/p.png")
                 was = f"{out}/after-{i}.png"
                 was = Image.open(was).convert("RGBA") if os.path.exists(was) else None
                 if (now is None) != (was is None) or now and (now.size != was.size or ImageChops.difference(now, was).getbbox(alpha_only=False)):
                     differ.append(f"{page} {i}")
-                names = {j: n for j, n, _ in frames(file).get(page, [])}
+        for page, ids in state.get("touched", {}).items():
+            names = {j: n for j, n, _ in frames(file).get(page, [])}
+            for i in ids:
                 if i in names:
                     print(f"[{names[i]}]({live.url(file, i)})")
     say_unasked(state.get("unasked"))
@@ -646,8 +711,20 @@ def check():
                                        '    call("node.set", {"ids": [i], "fill": "#ff0000"})\n')
         printed, err = quiet(rehearse, f"{t}/low.py", f"{t}/tall.figcraft")
         found = json.load(open(f"{t}/low.try/state.json"))["changed"]
-        assert err is None and "compared smaller than full size" in printed and "1 areas that look different" in printed, (printed, err)
-        assert any(18500 < top < 19300 for _, top, _, _ in found["Page 1"]), found
+        state = json.load(open(f"{t}/low.try/state.json"))
+        low = state["compared"]["Page 1"]
+        assert err is None and "compared smaller" not in printed and "1 areas that look different" in printed, (printed, err)
+        assert len(low) == 1 and low[0] != tall, "only the new child is rendered, at full size"
+        assert any(18900 < top < 19050 for _, top, _, _ in found["Page 1"]), found
+        s, raw, log = window(file=f"{t}/tall.figcraft")
+        printed, err = quiet(apply, f"{t}/low.py", f"{t}/tall.figcraft", raw, f"{t}/backups-tall")
+        s.close()
+        assert err is None and "same picture as the try" in printed and f"[Tall](" in printed, (printed, err)
+        # the large frame's own fill changes: the whole frame, smaller, and said so
+        open(f"{t}/paint.py", "w").write(f'def go(call):\n    call("node.set", {{"ids": [{tall}], "fill": "#00ff00"}})\n')
+        printed, err = quiet(rehearse, f"{t}/paint.py", f"{t}/tall.figcraft")
+        assert err is None and "compared smaller than full size" in printed, (printed, err)
+        assert json.load(open(f"{t}/paint.try/state.json"))["compared"] == {"Page 1": [tall]}
     print("ok")
 
 
