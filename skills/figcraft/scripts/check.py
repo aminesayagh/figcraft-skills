@@ -323,6 +323,9 @@ def contrasts(tree, page_bg):
             for c in n.get("children", []):
                 flat(c, opacity, n["id"] if n["type"] == "COMPONENT" else comp, off)
     flat(tree, 1, None, False)
+    # the layers that can be a background, read once: a text or an icon is never one, nor a layer without a fill
+    backs = [(k, box(m), *top_paint(m), mo, mc, m) for k, (m, mo, mc, _) in enumerate(order)
+             if m["type"] not in ("TEXT", "VECTOR", "LINE") and top_paint(m)[1]]
     for k, (n, opacity, comp, off) in enumerate(order):
         x0, y0, x1, y1 = box(n)
         if off:
@@ -338,12 +341,10 @@ def contrasts(tree, page_bg):
         if not fg:
             continue
         cx, cy, bg, under = (x0 + x1) / 2, (y0 + y1) / 2, None if comp else page_bg, None
-        for m, mo, mc, _ in order[:k]:  # painted before it, bottom to top
-            a0, b0, a1, b1 = box(m)
-            paint, has = top_paint(m)
-            if comp and comp not in (m["id"], mc):
-                continue
-            if m["type"] in ("TEXT", "VECTOR", "LINE") or not has or not (a0 <= cx <= a1 and b0 <= cy <= b1):
+        for j, (a0, b0, a1, b1), paint, _, mo, mc, m in backs:  # painted before it, bottom to top
+            if j >= k:
+                break
+            if not (a0 <= cx <= a1 and b0 <= cy <= b1) or comp and comp not in (m["id"], mc):
                 continue
             if paint is None:  # an image or a gradient: unknown, until an opaque layer covers it
                 bg, under = None, m
