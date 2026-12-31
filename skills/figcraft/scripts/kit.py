@@ -7,6 +7,7 @@
         card = k.vary("Card", "kind=full", kind="short")   # a new variant, made from an existing one, placed in its set
         call("edit.delete", {"ids": [k.find(card, "Button")]})
         k.tidy("Card")                                 # the set's variants in rows, no overlap, no empty space
+        k.make_room(id, old_width)                     # a top-level frame grew: the frames on its right move right
 
 Drawing: k.draw(frame("Row", text("Hi", size="text/body", fill="color/ink"), gap="space/s", pad="space/m"), parent=id).
 A space, a color, a corner or a text size given as a string is the name of a variable: the value stays linked to it.
@@ -14,6 +15,7 @@ A color may also be "#rrggbb" (not linked) and a space a number (not linked).
 A text size is always a variable's name: a number, or no size, stops the change. The font family is linked by itself
 to the file's font family variable (a text variable with the scope FONT_FAMILY). Only a text that isn't part of the
 product (an invented website, a label of a temporary comparison) may say outside=True and take a number.
+A frame that only groups components or screens is drawn with frame(), which has no fill: the page is its background.
 A shadow or a blur is an effect style of the file: frame("Card", effect="shadow/card").
 The try of change.py lists every value typed by hand, and apply refuses it (typed.py).
 A name that doesn't exist stops the change with the close names.
@@ -302,6 +304,23 @@ class Kit:
         self.call("node.set", {"ids": [i], "props": {"x": b["x"] + b["width"] + 1, "y": b["y"]}})  # in its source's row, right after it
         self.tidy(s)
         return i
+
+    def make_room(self, id, old_width):
+        """After the top-level frame ID grew from OLD_WIDTH: every top-level frame of its page that started at or after its
+        old right edge moves right by the growth, so it covers none of them. Their order, gaps and columns stay. Returns their ids.
+        w = k.get(card)["width"]; ...the change that makes card wider...; k.make_room(card, w)"""
+        for page in self.call("page.list", {}):
+            tops = self.get(page["id"]).get("children", [])
+            me = next((n for n in tops if n["id"] == id), None)
+            if me:
+                break
+        else:
+            raise Missing(f"{id} is not a top-level frame")
+        grow, edge = me["width"] - old_width, me["x"] + old_width
+        moved = [n for n in tops if n["id"] != id and n["x"] >= edge - 1] if grow > 0 else []
+        for n in moved:
+            self.call("node.set", {"ids": [n["id"]], "props": {"x": n["x"] + grow}})
+        return [n["id"] for n in moved]
 
     def tidy(self, set, gap=20):
         """Place the variants of a set in their rows, gap apart and gap from the edge, and fit the set around them."""

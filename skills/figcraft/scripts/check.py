@@ -6,6 +6,7 @@
 
 Each fault has its layer (a link), what is wrong and the measure; the most serious come first.
   overlap   frames of a page, or variants of a component set, on top of each other
+  group     a top-level frame that groups components or screens has a background: the page is their background
   out       a layer goes out of its frame (hidden when the frame clips)
   cut       a text is cut without "…"
   baseline  texts of different sizes side by side in a horizontal auto layout, not aligned on their baseline
@@ -121,6 +122,16 @@ def overlaps(layers, only=None, what="frame"):
             a, b = sorted((a, b), key=lambda n: n["id"])
             found.append(fault(1, f"overlap {a['id']} {b['id']}", a, f"is on top of the {what} {{}} by {w:g} × {h:g} px", w * h, b))
     return found
+
+
+def group_fill(n):
+    """A top-level frame that only groups (it holds a component or a set, or two frames that each have a fill) has no fill:
+    only a component or a screen has a background, the page is the background of a group. Agreed with the user, 2026-12-31."""
+    k = kids(n)
+    grouping = any(c["type"] in ("COMPONENT", "COMPONENT_SET") for c in k) or sum(c["type"] == "FRAME" and top_paint(c)[1] for c in k) >= 2
+    if n["type"] == "FRAME" and grouping and top_paint(n)[1]:
+        return [fault(2, f"group {n['id']}", n, "groups components or screens and has a background: remove its fill, the page is their background", 0)]
+    return []
 
 
 def spaces(s):
@@ -464,6 +475,8 @@ def run(file, names=()):
                     found += overlaps([n for n in c("node.get", {"id": parent}).get("children", []) if n.get("visible") is not False], ids)
             base = {}
             for t in trees:
+                if nodes[str(t["id"])]["parent"] is not None and nodes[str(nodes[str(t["id"])]["parent"])].get("type") in ("page", "section"):
+                    found += group_fill(t)
                 for n, _ in walk(t):
                     found += spaces(n) if n["type"] == "COMPONENT_SET" else overlaps(kids(n)) if n["type"] == "SECTION" else []
                 found += outs(t) + baselines(t)
@@ -531,8 +544,9 @@ def sample(path):
         assert r["ok"], (command, params, r["error"])
         return r["result"]
 
-    def frame(name, x, y=0, w=300, h=200, **props):
-        ids[name] = c("node.create", {"type": "frame", "name": name, "x": x, "y": y, "width": w, "height": h, "props": {"fill": "#FAFAFA", **props}})["id"]
+    def frame(name, x, y=0, w=300, h=200, parent=None, **props):
+        at = {"parent": parent} if parent else {}
+        ids[name] = c("node.create", {"type": "frame", "name": name, "x": x, "y": y, "width": w, "height": h, **at, "props": {"fill": "#FAFAFA", **props}})["id"]
         return ids[name]
 
     def text(name, parent, x, y, words, **props):
@@ -580,6 +594,14 @@ def sample(path):
     row("Baseline row", 5200, "baseline")
     row("Badge row", 5600, "center", small_in_badge=True)
     row("Same size row", 6000, "center", small=14)
+    f = frame("Screens", 7000, w=700, h=300)  # a group with a background: two screens
+    for k in range(2):
+        frame(f"Screen {k}", 20 + 340 * k, 20, parent=f)
+    f = frame("Parts", 7800, w=300, h=200)  # a group with a background: a component
+    c("component.create", {"ids": [frame("Part", 20, 20, w=100, h=40, parent=f)]})
+    f = frame("Bare group", 8200, w=700, h=300, fill=None)  # no background: right
+    for k in range(2):
+        frame(f"Bare screen {k}", 20 + 340 * k, 20, parent=f)
     f = frame("Accepted", 4400, clip=False)
     ids["Bleed"] = c("node.create", {"type": "rectangle", "name": "Bleed", "parent": f, "x": -20, "y": 20, "width": 60, "height": 30, "props": {"fill": "#E0E0E0"}})["id"]
     assert s.tool("save_file", {"path": path})["ok"]
@@ -600,7 +622,7 @@ def check():
         i = ids.get
         want = [f"overlap {i('Over A')} {i('Over B')}", f"overlap {i('Small')} {i('Large')}", f"space {i('Tags')}",
                 f"out {i('Badge')}", f"cut {i('Cut text')}", f"contrast {i('Dim in dark')} Dark", f"contrast {i('Pale icon')}",
-                f"long {i('Chip')} out Label", f"baseline {i('Crooked row')}"]
+                f"long {i('Chip')} out Label", f"baseline {i('Crooked row')}", f"group {i('Screens')}", f"group {i('Parts')}"]
         assert f"baseline {i('Landing row')}" not in faults, sorted(faults)
         for key in want:
             assert key in faults, (key, sorted(faults))
@@ -611,7 +633,7 @@ def check():
                          "3": {**t1, "id": 3, "bound": {"fontSize": "v", "fontFamily": "w"}}}}
         assert sorted((f["key"], f["id"]) for f in typed(doc, [1])) == [("typed 1 font Inter", 2), ("typed 1 text size 20", 2)]
         assert [k for k, f in faults.items() if k.startswith("long out ") and f["name"] == "Label"], sorted(faults)  # in the instance in Row
-        clean = {i("Clean"), i("Hello"), i("Ellipsis"), i("Baseline row"), i("Badge row"), i("Badge row badge"), i("Same size row")}
+        clean = {i("Bare group"), i("Row"), i("Out"), i("Clean"), i("Hello"), i("Ellipsis"), i("Baseline row"), i("Badge row"), i("Badge row badge"), i("Same size row")}
         assert not [k for k, f in faults.items() if f["id"] in clean], [k for k, f in faults.items() if f["id"] in clean]
         assert f"accepted, skipped: `out {i('Bleed')}`: it bleeds on purpose" in text and f"Key `out {i('Bleed')}`" not in text, text
         lines = text.splitlines()
