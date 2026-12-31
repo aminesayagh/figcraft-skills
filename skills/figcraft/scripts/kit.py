@@ -7,7 +7,7 @@
         card = k.vary("Card", "kind=full", kind="short")   # a new variant, made from an existing one, placed in its set
         call("edit.delete", {"ids": [k.find(card, "Button")]})
         k.tidy("Card")                                 # the set's variants in rows, no overlap, no empty space
-        k.make_room(id, old_width)                     # a top-level frame grew: the frames on its right move right
+        k.make_room(id, old_w, old_h)                  # a top-level frame grew: the frames on its right, and below it, move
 
 Drawing: k.draw(frame("Row", text("Hi", size="text/body", fill="color/ink"), gap="space/s", pad="space/m"), parent=id).
 A space, a color, a corner or a text size given as a string is the name of a variable: the value stays linked to it.
@@ -305,10 +305,12 @@ class Kit:
         self.tidy(s)
         return i
 
-    def make_room(self, id, old_width):
-        """After the top-level frame ID grew from OLD_WIDTH: every top-level frame of its page that started at or after its
-        old right edge moves right by the growth, so it covers none of them. Their order, gaps and columns stay. Returns their ids.
-        w = k.get(card)["width"]; ...the change that makes card wider...; k.make_room(card, w)"""
+    def make_room(self, id, old_width, old_height=None):
+        """After the top-level frame ID grew from OLD_WIDTH (and OLD_HEIGHT): every top-level frame of its page that started
+        at or after its old right edge moves right by the growth in width; then every frame of its column (sharing its x span)
+        that started at or after its old bottom edge moves down by the growth in height. Nothing is covered; order, gaps
+        and columns stay. Returns the ids moved.
+        b = k.get(card); ...the change that makes card bigger...; k.make_room(card, b["width"], b["height"])"""
         for page in self.call("page.list", {}):
             tops = self.get(page["id"]).get("children", [])
             me = next((n for n in tops if n["id"] == id), None)
@@ -316,11 +318,22 @@ class Kit:
                 break
         else:
             raise Missing(f"{id} is not a top-level frame")
+        others = [dict(n) for n in tops if n["id"] != id]
+        moved = []
         grow, edge = me["width"] - old_width, me["x"] + old_width
-        moved = [n for n in tops if n["id"] != id and n["x"] >= edge - 1] if grow > 0 else []
-        for n in moved:
-            self.call("node.set", {"ids": [n["id"]], "props": {"x": n["x"] + grow}})
-        return [n["id"] for n in moved]
+        for n in others if grow > 0 else []:
+            if n["x"] >= edge - 1:
+                n["x"] += grow
+                moved.append(n)
+        grow = me["height"] - old_height if old_height is not None else 0
+        edge = me["y"] + (old_height or 0)
+        for n in others if grow > 0 else []:
+            if n["y"] >= edge - 1 and n["x"] < me["x"] + me["width"] and me["x"] < n["x"] + n["width"]:
+                n["y"] += grow
+                moved.append(n)
+        for n in {n["id"]: n for n in moved}.values():
+            self.call("node.set", {"ids": [n["id"]], "props": {"x": n["x"], "y": n["y"]}})
+        return sorted({n["id"] for n in moved})
 
     def tidy(self, set, gap=20):
         """Place the variants of a set in their rows, gap apart and gap from the edge, and fit the set around them."""

@@ -353,7 +353,8 @@ def rehearse(change, file):
         print("NEW OVERLAP, apply will refuse: the change puts a frame on top of another. Make room first (Kit.make_room):")
         for line in covers:
             print("-", line)
-    print(done, "commands on a copy. Changed:", ", ".join(f"{p} ({len(a)} areas)" for p, a in changed.items()) or "nothing")
+    print(done, "commands on a copy. Changed:", ", ".join(f"{p} ({len(ids)} frames, {len(changed.get(p, []))} areas that look different)"
+                                                          for p, ids in where.items()) or "nothing")
     for p in sheets:
         print("picture (before | after):", p)
     say_unasked(moves)
@@ -591,6 +592,20 @@ def check():
         printed, err = quiet(rehearse, roomy, wide)
         assert err is None and "NEW OVERLAP" not in printed and not json.load(open(f"{t}/roomy.try/state.json"))["overlaps"], (printed, err)
         assert layers(f"{t}/roomy.try/copy.figcraft")[ids["Next"]][2][0] == 30700, "Next moved right by the growth"
+        s = Headless(t)
+        col = {n: s.call("node.create", {"type": "frame", "name": n, "x": x, "y": y, "width": 300, "height": 200})["result"]["id"]
+               for n, x, y in (("Top", 0, 0), ("Under", 0, 300), ("Aside", 1000, 300))}
+        assert s.tool("save_file", {"path": f"{t}/column.figcraft"})["ok"]
+        s.close()
+        open(f"{t}/taller.py", "w").write("from kit import Kit\n"
+                                          "def go(call):\n"
+                                          f"    k = Kit(call)\n    b = k.get({col['Top']})\n"
+                                          f"    call('node.set', {{'ids': [{col['Top']}], 'props': {{'height': 400}}}})\n"
+                                          f"    assert k.make_room({col['Top']}, b['width'], b['height']) == [{col['Under']}]\n")
+        printed, err = quiet(rehearse, f"{t}/taller.py", f"{t}/column.figcraft")
+        assert err is None and "NEW OVERLAP" not in printed, (printed, err)
+        moved = layers(f"{t}/taller.try/copy.figcraft")
+        assert moved[col["Under"]][2][:2] == (0, 500) and moved[col["Aside"]][2][:2] == (1000, 300), "Under moved down, Aside stayed"
     print("ok")
 
 
