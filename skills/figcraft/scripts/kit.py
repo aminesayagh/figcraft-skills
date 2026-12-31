@@ -10,7 +10,12 @@
 
 Drawing: k.draw(frame("Row", text("Hi", size="text/body", fill="color/ink"), gap="space/s", pad="space/m"), parent=id).
 A space, a color, a corner or a text size given as a string is the name of a variable: the value stays linked to it.
-A color may also be "#rrggbb" (not linked) and a size a number (not linked).
+A color may also be "#rrggbb" (not linked) and a space a number (not linked).
+A text size is always a variable's name: a number, or no size, stops the change. The font family is linked by itself
+to the file's font family variable (a text variable with the scope FONT_FAMILY). Only a text that isn't part of the
+product (an invented website, a label of a temporary comparison) may say outside=True and take a number.
+A shadow or a blur is an effect style of the file: frame("Card", effect="shadow/card").
+The try of change.py lists every value typed by hand, and apply refuses it (typed.py).
 A name that doesn't exist stops the change with the close names.
 `python3 kit.py --check` draws on two invented files without the window.
 """
@@ -18,7 +23,7 @@ import difflib, os, sys
 
 COLORS = {"fill", "stroke"}  # take {"$var": id} in node.set
 NUMBERS = {"gap", "crossGap", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "cornerRadius",
-           "fontSize", "strokeWeight", "width", "height"}  # set to the value, then linked with variable.bind
+           "fontSize", "fontWeight", "lineHeight", "strokeWeight", "width", "height"}  # set to the value, then linked with variable.bind
 SHAPES = {"VECTOR", "BOOLEAN_OPERATION", "ELLIPSE", "RECTANGLE", "POLYGON", "STAR", "LINE"}
 
 
@@ -64,14 +69,15 @@ def frame(name, *kids, dir="horizontal", gap=None, pad=None, r=None, w=None, h=N
     return {"type": "frame", "name": name, "props": p, "kids": [k for k in kids if k]}
 
 
-def text(s, size=None, name=None, prop=None, **props):
-    """A text. size: a text size (a variable's name or a number). prop: in a component, a text property of this name."""
+def text(s, size=None, name=None, prop=None, outside=False, **props):
+    """A text. size: the name of a text size variable. prop: in a component, a text property of this name.
+    outside=True: not part of the product, so its size may be a number."""
     p = dict(props)
     if size is not None:
         p["fontSize"] = size
     if "width" in p:
         p.setdefault("textAutoResize", "height")
-    return {"type": "text", "name": name or prop or s, "text": s, "props": p, "kids": [], "prop": prop}
+    return {"type": "text", "name": name or prop or s, "text": s, "props": p, "kids": [], "prop": prop, "outside": outside}
 
 
 def rect(name, **props):
@@ -99,6 +105,8 @@ class Kit:
         self.vars = {}
         for v in listed["variables"]:
             self.vars.setdefault(v["name"], {**v, "value": v["values"][default[v["collection"]]].get("value")})
+        fonts = [n for n, v in self.vars.items() if "FONT_FAMILY" in (v.get("scopes") or [])]
+        self.family = fonts[0] if len(fonts) == 1 else None  # several: the text says which one
         self.comps, self.sets = {}, {}
         for c in call("component.list", {}):
             if c["type"] == "COMPONENT_SET":
@@ -156,13 +164,17 @@ class Kit:
 
     # ---- drawing
 
-    def resolve(self, props):
+    def resolve(self, props, outside=False):
         """Props ready for node.set, and the links to make: {field: variable id}."""
         p, links = {}, {}
+        if not outside and not isinstance(props.get("fontSize", ""), str):
+            sizes = [f"{n} {v['value']:g}" for n, v in self.vars.items() if "FONT_SIZE" in (v.get("scopes") or [])]
+            raise Missing(f"text size {props['fontSize']:g} is typed by hand: give a variable's name ({', '.join(sizes) or 'none has the scope FONT_SIZE'}). "
+                          "No variable fits: ask the user before adding one")
         for k, v in props.items():
             if isinstance(v, str) and k in COLORS and not v.startswith("#") and v != "none":
                 p[k] = {"$var": self.var(v)["id"]}
-            elif isinstance(v, str) and k in NUMBERS:
+            elif isinstance(v, str) and (k in NUMBERS or k == "fontFamily" and not outside):
                 var = self.var(v)
                 p[k], links[k] = var["value"], var["id"]
             else:
@@ -178,7 +190,13 @@ class Kit:
         at = {"parent": parent} if parent else {"x": x, "y": y}
         if index is not None:
             at["index"] = index
-        props, links = self.resolve(node["props"])
+        if node["type"] == "text" and not node["outside"]:
+            if "fontSize" not in node["props"]:
+                raise Missing(f'the text "{node["text"]}" has no size: give a variable\'s name')
+            if self.family:
+                node = {**node, "props": {"fontFamily": self.family, **node["props"]}}
+        props, links = self.resolve(node["props"], node.get("outside", False))
+        style = props.pop("effect", None)  # an effect style, by its name
         later = {k: props.pop(k) for k in ("sizingH", "sizingV") if props.get(k) not in (None, "fixed")}  # hug and fill: once the children exist
         if node["type"] == "instance":
             i = self.call("instance.create", {"component": self.component(node["component"]), **at})["id"]
@@ -213,6 +231,8 @@ class Kit:
                 self.draw(kid, i, _texts=_texts)
         if later:
             self.call("node.set", {"ids": [i], "props": later})
+        if style:
+            self.call("style.apply", {"ids": [i], "style": style})
         self.link(i, links)
         if node.get("prop") and _texts is not None:
             _texts.append((i, node["prop"]))
@@ -337,6 +357,8 @@ def check():
                 call("variable.create", {"collection": d["collection"], "name": n, "type": "color", "value": v})
             for n, v in d["numbers"].items():
                 call("variable.create", {"collection": d["collection"], "name": n, "type": "number", "value": v})
+            call("variable.create", {"collection": d["collection"], "name": "face", "type": "string", "value": "Inter"})
+            call("variable.update", {"variable": "face", "scopes": ["FONT_FAMILY"]})
             (c1, c2, c3), (n1, n2, n3, n4) = d["colors"], d["numbers"]
             glyph = call("node.create", {"type": "vector", "name": "Shape", "path": "M0 0 L12 12 M12 0 L0 12", "x": 0, "y": -200,
                                          "props": {"stroke": "#000000", "strokeWeight": 2}})["id"]
@@ -382,6 +404,15 @@ def check():
             title = k.get(k.find(body["id"], "Words", "title"))
             linked(title, "fontSize", n4)
             linked(title, "fill", c2)
+            linked(title, "fontFamily", "face")
+            # a text size typed by hand, or none, stops the change, unless the text isn't part of the product
+            for bad in (text("Hi", size=20), text("Hi")):
+                try:
+                    k.draw(bad)
+                    raise AssertionError("a text without a size variable was drawn")
+                except Missing as e:
+                    assert "variable" in str(e), e
+            call("edit.delete", {"ids": [k.draw(text("Hi", size=20, outside=True))]})
             shape = k.get(k.find(body["id"], d["icon"], "Shape"))
             linked(shape, "stroke", c3)
             linked(k.get(k.find(d["button"], "label")), "fontSize", n4)

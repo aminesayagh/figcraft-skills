@@ -71,7 +71,7 @@ def draw(call, component, variant, options):
     box = k.draw(frame(name, gap=40, pad=40, fill="#ffffff"), x=x, y=t["y"])
     labels = ["Today"] + [f"{string.ascii_uppercase[n]} · {label}" for n, (label, _) in enumerate(options)]
     for n, label in enumerate(labels):
-        col = k.draw(frame(label, text(label, size=14, fill="#333333"), inst(target), dir="vertical", gap=12), parent=box)
+        col = k.draw(frame(label, text(label, size=14, outside=True, fill="#333333"), inst(target), dir="vertical", gap=12), parent=box)
         if n:
             copy = k.get(col)["children"][1]["id"]
             call("component.detach", {"ids": [copy]})
@@ -106,7 +106,7 @@ def write_draw(component, variant, options, out):
         lines += [f"def option_{string.ascii_lowercase[n]}(k, c, call, edit):  # {label}"]
         lines += ["    " + line for line in code.splitlines()] + [""]
     pairs = ", ".join(f"({label!r}, option_{string.ascii_lowercase[n]})" for n, (label, _) in enumerate(options))
-    lines += ["def go(call):", f"    draw(call, {component!r}, {variant!r}, [{pairs}])", ""]
+    lines += ['TYPED_OK = {"Options · *": "a temporary comparison, deleted after the choice"}', "", "def go(call):", f"    draw(call, {component!r}, {variant!r}, [{pairs}])", ""]
     open(out, "w").write("\n".join(lines))
 
 

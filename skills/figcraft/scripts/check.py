@@ -13,6 +13,7 @@ Each fault has its layer (a link), what is wrong and the measure; the most serio
   long      with long names and texts in the text properties, something goes out or is cut
   space     uneven empty space around the variants of a component set
   unlinked  a value a variable has, not linked to it
+  text      a text size, or a font family, not linked to a variable, whether one has that value or not (serious)
 A fault the user accepted is skipped with its reason. They are kept beside the design, in
 FILE without .figcraft + ".accepted.json": {"<key of the fault>": "reason"}.
 """
@@ -226,7 +227,7 @@ def unlinked(doc, roots):
     for r in roots:
         for kind, value, n, field, link in cp.facts(nodes, r):
             status, hint = cp.judge(kind, value, link, vs)
-            if status == "link":
+            if status == "link" and kind != "text size":  # typed() has them all
                 key = f"unlinked {r} {kind} {cp.show(value)}"
                 if key not in found:
                     found[key] = fault(3, key, n, f"has the {kind} {cp.show(value)}, not linked to "
@@ -234,6 +235,32 @@ def unlinked(doc, roots):
                 found[key]["size"] += 1
     for f in found.values():
         f["what"] += f" ({f['size']} layers in this frame)" if f["size"] > 1 else ""
+    return list(found.values())
+
+
+def typed(doc, roots):
+    """Text sizes and font families typed by hand, one fault per value and frame. A kind the file has no variable for is left out."""
+    found, seen = {}, set()
+    vs = doc["variables"]["variables"]
+    has = {f: any(s in (v.get("scopes") or []) for v in vs) for f, s in (("fontSize", "FONT_SIZE"), ("fontFamily", "FONT_FAMILY"))}
+    def walk(i, r):
+        n = doc["nodes"].get(str(i))
+        if not n or i in seen:
+            return
+        seen.add(i)
+        st = n.get("style")
+        if n.get("type") == "text" and isinstance(st, dict):
+            for field, kind, value in (("fontSize", "text size", st.get("font_size")), ("fontFamily", "font", st.get("font_family"))):
+                if has[field] and value is not None and field not in (n.get("bound") or {}):
+                    value = f"{value:g}" if field == "fontSize" else value
+                    key = f"typed {r} {kind} {value}"
+                    found.setdefault(key, fault(1, key, n, f"has the {kind} {value} typed by hand, not linked to a variable", 0))["size"] += 1
+        for c in n.get("children", []):
+            walk(c, r)
+    for r in roots:
+        walk(r, r)
+    for f in found.values():
+        f["what"] += f" ({f['size']} texts in this frame)" if f["size"] > 1 else ""
     return list(found.values())
 
 
@@ -467,7 +494,7 @@ def run(file, names=()):
             found += stress(c, trees, page_of)
         finally:
             c.close()
-    found += unlinked(doc, ids)
+    found += unlinked(doc, ids) + typed(doc, ids)
     merged = {}  # the same fault in a main component and its instances is one fault
     for f in found:
         g = f["group"] or f["key"]
@@ -578,6 +605,11 @@ def check():
         for key in want:
             assert key in faults, (key, sorted(faults))
         assert any(k.startswith(f"unlinked {i('Unlinked')} ") for k in faults), sorted(faults)
+        t1 = {"type": "text", "id": 2, "name": "A", "style": {"font_size": 20.0, "font_family": "Inter"}, "bound": {}}
+        doc = {"variables": {"variables": [{"scopes": ["FONT_SIZE"]}, {"scopes": ["FONT_FAMILY"]}]},
+               "nodes": {"1": {"type": "frame", "name": "F", "children": [2, 3]}, "2": t1,
+                         "3": {**t1, "id": 3, "bound": {"fontSize": "v", "fontFamily": "w"}}}}
+        assert sorted((f["key"], f["id"]) for f in typed(doc, [1])) == [("typed 1 font Inter", 2), ("typed 1 text size 20", 2)]
         assert [k for k, f in faults.items() if k.startswith("long out ") and f["name"] == "Label"], sorted(faults)  # in the instance in Row
         clean = {i("Clean"), i("Hello"), i("Ellipsis"), i("Baseline row"), i("Badge row"), i("Badge row badge"), i("Same size row")}
         assert not [k for k, f in faults.items() if f["id"] in clean], [k for k, f in faults.items() if f["id"] in clean]
